@@ -1,5 +1,15 @@
 import { test, expect } from "@playwright/test";
 import { generateCharacter, enterCharacterMode } from "../browser/character-helpers";
+
+test("the mobile account page opens heart history and returns to account settings", async ({ page }) => {
+  await page.goto("/ideal/mypage");
+  await page.getByRole("link", { name: "하트 사용 이력", exact: true }).click();
+  await expect(page).toHaveURL(/\/ideal\/heart-history$/);
+  await expect(page.getByRole("region", { name: "하트 사용 및 획득 내역" })).toBeVisible();
+  await page.getByRole("main").getByRole("link", { name: "내 정보", exact: true }).click();
+  await expect(page).toHaveURL(/\/ideal\/mypage$/);
+});
+
 test("bundled mobile UI generates, routes, streams and keeps the gallery without Next runtime", async ({ page }) => {
   await page.goto("/ideal");
   await expect(page.locator(".chat-header").getByRole("link", { name: "하트 스토어", exact: true })).toHaveAttribute("href", "/ideal/store");
