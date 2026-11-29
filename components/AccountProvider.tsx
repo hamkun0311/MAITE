@@ -1,5 +1,5 @@
 "use client";
-import { createContext, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { accountClient, accountEnabled } from "@/lib/account/client";
 import { koreaDay } from "@/lib/account/policy";
@@ -51,6 +51,8 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
   const [editing, setEditing] = useState(false);
   const [imagePreparation,setImagePreparation]=useState<{owner:string;ready:boolean;loaded:number;total:number}>();
   const active = useRef<string | undefined>(undefined); const pending = useRef<Promise<void> | undefined>(undefined);
+  const walletRead = useRef(0); const appliedWalletRead = useRef(0);
+  const lastWalletPath = useRef<{ owner: string; path: string } | undefined>(undefined);
   const checkedDay = useRef(""); const dailyPending = useRef(false);
   const nativeLogin = useRef(false);
   const [loginLanding, setLoginLanding] = useState<{ owner: string; fallback: string; destination?: string; checkedOn?: string }>();
@@ -102,10 +104,32 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
     if (fresh && pending.current) await pending.current.catch(() => undefined);
     if (active.current !== id) return;
     if (pending.current) return pending.current;
-    const work = (async () => { const data = await jsonApi("/api/account"); if (active.current === id) setAccount(data); })();
+    const read = ++walletRead.current;
+    const work = (async () => {
+      const data: AccountData = await jsonApi("/api/account");
+      if (active.current !== id) return;
+      const useWallet = read >= appliedWalletRead.current;
+      if (useWallet) appliedWalletRead.current = read;
+      setAccount(current => !useWallet && current ? { ...data, wallet: current.wallet } : data);
+    })();
     pending.current = work;
     try { await work; } finally { if (pending.current === work) pending.current = undefined; }
   }
+  const refreshWallet = useEffectEvent(async (id: string) => {
+    if (active.current !== id) return;
+    const read = ++walletRead.current;
+    const { wallet }: { wallet: AccountData["wallet"] } = await jsonApi("/api/account?wallet=1");
+    if (active.current !== id || read < appliedWalletRead.current) return;
+    appliedWalletRead.current = read;
+    setAccount(current => current && { ...current, wallet });
+  });
+  useEffect(() => {
+    if (!enabled || !user || !hasAccount) return;
+    const previous = lastWalletPath.current;
+    lastWalletPath.current = { owner: user.id, path: pathname };
+    if (previous?.owner !== user.id || previous.path === pathname) return;
+    void refreshWallet(user.id).catch(() => undefined);
+  }, [enabled, user?.id, hasAccount, pathname]);
   useEffect(() => {
     if (!enabled || !client) { setReady(true); return; }
     let disposed = false; let timer: ReturnType<typeof setTimeout> | undefined;
@@ -138,7 +162,7 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
       const { owner, snapshot } = (event as CustomEvent<{ owner: string; snapshot: StudioSnapshot }>).detail;
       if (owner !== active.current) return;
       invalidateCharacterPreviews(owner, snapshot.art.jobId);
-      const fields = { updated_at: new Date().toISOString(), character_name: snapshot.art.profile.name, job_id: snapshot.art.jobId, source_id: snapshot.id, chapter: String(snapshot.story.storyState?.chapter || 0), novel_id: snapshot.story.documentId, next_goal: snapshot.story.storyState?.nextChapterGoal, series_start: String(snapshot.story.storyState?.seriesStartChapter || 0), series_ending: snapshot.story.storyState?.seriesArc?.endingMode };
+      const fields = { updated_at: new Date().toISOString(), character_name: snapshot.art.profile.name, job_id: snapshot.art.jobId, listing_id: snapshot.art.listingId, source_id: snapshot.id, chapter: String(snapshot.story.storyState?.chapter || 0), novel_id: snapshot.story.documentId, next_goal: snapshot.story.storyState?.nextChapterGoal, series_start: String(snapshot.story.storyState?.seriesStartChapter || 0), series_ending: snapshot.story.storyState?.seriesArc?.endingMode };
       const documents: LibraryDocument[] = [{ ...fields, id: snapshot.id, title: snapshot.art.title, kind: "studio" }];
       if (snapshot.story.documentId && snapshot.story.storyState?.chapter) documents.push({ ...fields, id: snapshot.story.documentId, title: `${snapshot.art.title.slice(0, 100)}의 이야기`, kind: "chapter" });
       setAccount(current => current && ({ ...current, documents: [...documents.map(doc => ({ ...doc, title: current.documents.find(old => old.id === doc.id)?.title || doc.title })), ...current.documents.filter(doc => !documents.some(saved => saved.id === doc.id))] }));

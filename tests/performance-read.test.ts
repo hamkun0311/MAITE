@@ -96,36 +96,57 @@ test("document media batches signing once and never signs another user's job", a
   assert.equal(result.gallery[job],result.original); assert.match(headers["Server-Timing"],/storage_sign;dur=/);
 });
 
-test("a forged purchased-character reference does not produce a signed image without entitlement", async () => {
+test("purchased characters share newly saved seller images and keep buyer images separate", async () => {
   const owner="11111111-1111-4111-8111-111111111111", listing="44444444-4444-4444-8444-444444444444"; let purchased=false;
   const seller="55555555-5555-4555-8555-555555555555", outfit="66666666-6666-4666-8666-666666666666";
   const newer="77777777-7777-4777-8777-777777777777", buyerJob="88888888-8888-4888-8888-888888888888";
+  const studio="99999999-9999-4999-8999-999999999999", originalJob="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const unrelated="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const publishedAt="2026-11-25T02:09:53.158437+00:00";
+  const recorded = {jobId:outfit,kind:"outfit",title:"판매 전 장면"};
+  const following = {jobId:newer,kind:"illustration",title:"판매 후 삽화"};
+  let versioned=true, sameCharacter=true;
   const db=createClient("https://example.supabase.co","mock-service-key",{auth:{persistSession:false,autoRefreshToken:false},global:{fetch:async (input)=>{
     const url=new URL(String(input));
-    if(url.pathname.includes("store_listings"))return Response.json({id:listing,kind:"character",storage_path:"seller/private.jpg",seller_id:seller,created_at:publishedAt,content:{gallery:[outfit,newer].map(jobId=>({jobId,kind:"outfit",title:"대화 장면"}))}});
+    if(url.pathname.includes("store_listings"))return Response.json({id:listing,kind:"character",storage_path:"seller/private.jpg",seller_id:seller,created_at:publishedAt,
+      content:{sourceDocumentId:studio,imageJobId:originalJob,gallery:[recorded],...(versioned?{galleryVersion:2}:{})}});
     if(url.pathname.includes("store_orders")) { assert.equal(url.searchParams.get("buyer_id"),`eq.${owner}`); return Response.json(purchased?[{id:listing}]:[]); }
     assert.equal(purchased,true);
+    if(url.pathname.includes("documents")) {
+      assert.equal(url.searchParams.get("user_id"), `eq.${seller}`);
+      assert.equal(url.searchParams.get("id"), `eq.${studio}`);
+      assert.equal(url.searchParams.get("payload->art->>jobId"), `eq.${originalJob}`);
+      return Response.json(sameCharacter?[{id:studio,source:studio,gallery:[recorded,following]}]:[]);
+    }
     if(url.pathname.includes("generation_jobs")) {
       if (url.searchParams.get("user_id") === `eq.${owner}`) return Response.json([{id:buyerJob,storage_path:"buyer/own.jpg"}]);
       assert.equal(url.searchParams.get("user_id"), `eq.${seller}`);
-      assert.equal(url.searchParams.get("id"), `in.(${outfit},${newer})`);
-      assert.equal(url.searchParams.get("or"), `(completed_at.lte.${publishedAt},and(completed_at.is.null,created_at.lte.${publishedAt}))`);
-      return Response.json([{id:outfit,kind:"outfit",storage_path:"seller/outfit.jpg"}]);
+      assert.equal(url.searchParams.get("id"), sameCharacter?`in.(${outfit},${newer})`:`in.(${outfit})`);
+      assert.equal(url.searchParams.get("or"), null);
+      return Response.json([{id:outfit,kind:"outfit",storage_path:"seller/outfit.jpg"},...(sameCharacter?[{id:newer,kind:"illustration",storage_path:"seller/new.jpg"}]:[])]);
     }
-    return Response.json(["seller/private.jpg","seller/private.thumb.webp","buyer/own.jpg","buyer/own.thumb.webp","seller/outfit.jpg","seller/outfit.thumb.webp"]
+    return Response.json(["seller/private.jpg","seller/private.thumb.webp","buyer/own.jpg","buyer/own.thumb.webp","seller/outfit.jpg","seller/outfit.thumb.webp","seller/new.jpg","seller/new.thumb.webp"]
       .map(path => ({path,signedURL:`/object/sign/maite-private/${path}?token=mock`})));
   }}});
   assert.equal((await documentMedia(db,owner,{art:{listingId:listing}},responseTimings({}))).original,undefined);
   purchased=true;
-  const media = await documentMedia(db,owner,{art:{listingId:listing},gallery:[
-    {id:`purchased-${newer}`,jobId:newer},{id:`illustration-${buyerJob}`,jobId:buyerJob},
+  const load=()=>documentMedia(db,owner,{art:{listingId:listing},gallery:[
+    {id:`purchased-${outfit}`,jobId:outfit},{id:`illustration-${buyerJob}`,jobId:buyerJob},
+    {id:`purchased-${unrelated}`,jobId:unrelated},
   ]},responseTimings({}));
-  assert.ok(media.original?.includes("seller/private.jpg"));
-  assert.equal(media.purchasedGallery?.[0]?.jobId, outfit);
+  for (versioned of [true,false]) {
+    const media = await load();
+    assert.ok(media.original?.includes("seller/private.jpg"));
+    assert.deepEqual(media.purchasedGallery?.map(image=>image.jobId), [newer]);
+    assert.ok(media.gallery[outfit]?.includes("seller/outfit.jpg"));
+    assert.ok(media.gallery[newer]?.includes("seller/new.jpg"));
+    assert.deepEqual(media.excludedPurchasedIds,[`purchased-${unrelated}`]);
+    assert.ok(media.gallery[buyerJob]?.includes("buyer/own.jpg"));
+  }
+  sameCharacter=false;
+  const media = await load();
   assert.ok(media.gallery[outfit]?.includes("seller/outfit.jpg"));
-  assert.deepEqual(media.excludedPurchasedIds,[`purchased-${newer}`]);
-  assert.ok(media.gallery[buyerJob]?.includes("buyer/own.jpg"));
+  assert.equal(media.gallery[newer],undefined);
 });
 
 test("legacy chapter listings include the novel's linked and detached illustrations", async () => {

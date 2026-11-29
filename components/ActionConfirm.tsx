@@ -47,7 +47,7 @@ export default function ActionConfirmProvider({ children }: { children: ReactNod
     {value.sceneDetails&&<p className="scene-confirm-help">비워 둔 항목은 현재 장면에 맞춰 정해요.</p>}
     {!!value.keywords?.length && <section className="confirm-scene-keywords" aria-label="장면 키워드"><h3>장면 키워드</h3><p>{value.keywords.join(" · ")}</p></section>}
     {value.lines && <dl>{value.lines.map(line => <div key={line.label}><dt>{present(line.label)}</dt><dd>{present(line.value)}</dd></div>)}</dl>}
-    {value.imageNotice&&<small className="image-generation-notice">부적절한 내용은 AI가 정상적으로 생성하지 않습니다.</small>}
+    {value.imageNotice&&<small className="image-generation-notice">정책을 위반한 이미지는 생성되지 않으며 하트가 차감될 수 있습니다.</small>}
     <div className="confirm-actions">{!value.acknowledgeOnly && <button type="button" onClick={() => finish(false)}>취소</button>}<button type="button" className="native-primary" disabled={sceneIncomplete} onClick={() => finish(true)}>{value.confirmLabel || "확인"}</button></div>
   </dialog>}</Context.Provider>;
 }

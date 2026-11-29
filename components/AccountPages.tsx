@@ -1,7 +1,7 @@
 "use client";
 import { formatStoryForReading } from "@/lib/novel/scene-headings";
 import { useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
-import {useCheckinInbox} from "./CheckinInbox";
+import { CheckinDot, useCheckinInbox } from "./CheckinInbox";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAccount } from "./AccountProvider";
@@ -23,6 +23,7 @@ import { readChapter, saveChapter } from "@/lib/account/reading-progress";
 import {useScreenLoading} from "./ScreenLoading";
 import HeartText from "./HeartText";
 import WalletBalance from "./WalletBalance";
+import { invalidateCharacterPreviews } from "@/lib/platform/character-previews";
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : "요청을 완료하지 못했습니다.";
 function DemoNotice() { return <p className="library-notice">로그인·저장 기능을 사용하려면 계정 모드를 설정해주세요.</p>; }
@@ -40,7 +41,7 @@ export function MyPageScreen() {
     <Link className="native-reward-entry" href="/ideal/rewards">출석보상 <ChevronRight size={18}/></Link>
     <Link className="native-reward-entry" href="/ideal/support">문의하기 <ChevronRight size={18}/></Link>
     <Link className="native-reward-entry" href="/ideal/settlements">정산요청 <ChevronRight size={18}/></Link>
-    <section className="native-wallet"><span><HeartText text="보유 하트"/></span><WalletBalance wallet={account?.wallet}/><Link className="native-account-primary" href="/ideal/store"><HeartText text="하트"/> 충전 <ChevronRight size={16}/></Link></section>
+    <section className="native-wallet"><span><HeartText text="보유 하트"/></span><WalletBalance wallet={account?.wallet}/><Link className="native-account-primary" href="/ideal/heart-history" aria-label="하트 사용 이력"><HeartText text="하트 사용 이력"/> <ChevronRight size={16}/></Link></section>
     <section className="native-settings-list"><h2>내 계정정보</h2><dl><div><dt>닉네임</dt><dd>{account?.profile?.display_name || "당신"}</dd></div><div><dt>성별</dt><dd>{account?.profile?.gender || "선택 안 함"}</dd></div><div><dt>무료 대화</dt><dd>{account?.wallet.free_chats ?? 0}회</dd></div></dl><p>대화와 소설은 캐릭터를 선택하면 볼 수 있어요.</p></section>
     <NotificationSettings/>
     {!accountEnabled() && <DemoNotice/>}<div className="native-account-actions"><button className="native-account-primary" type="button" disabled={busy || !account} onClick={() => void run(logout)}><LogOut size={16}/>로그아웃</button></div>{notice && <p role="alert"><HeartText text={notice}/></p>}</main>;
@@ -131,9 +132,9 @@ export function LibraryDetailScreen({ kind }: { kind: "character" | "novel" }) {
   return <main className={`account-page native-page${kind === "novel" ? " novel-detail-page" : ""}`}><div className="library-detail-toolbar"><Link className="native-back native-library-back" href={kind === "novel" ? "/ideal/library" : "/ideal/characters"}><ChevronLeft size={18} aria-hidden="true" /><span>{kind === "novel" ? "서고" : "나의 캐릭터"}</span></Link>{kind === "novel" && <div className="library-sale-actions">{saleToggle}{(!sale || canPublish) && <button type="button" className="novel-sale-trigger" aria-label="서점에 판매 등록" disabled={busy || !canPublish} onClick={() => setSaleOpen(true)}>{sale ? "새 회차 등록" : "판매 등록"}</button>}</div>}</div>
     {saleError && <p role="status">{saleError}</p>}
     {!accountEnabled() ? <DemoNotice/> : !snapshot ? notice&&<p role="alert">{notice}</p> : <>
-      {kind === "character" ? <><section className="account-panel character-detail">{image && <CachedImage src={image} cacheKey={imageAssetKey(snapshot.art)} alt={snapshot.art.profile.name}/>}<div><div className="character-name-row"><h2>{snapshot.art.profile.name}</h2>{unread[id]>0&&<small className="checkin-arrival-badge">안부 도착</small>}</div><p>{snapshot.art.profile.age}세 · {snapshot.art.profile.gender}</p><p>{snapshot.art.profile.personality}</p><p>{snapshot.art.profile.concept}</p></div></section>
+      {kind === "character" ? <><section className="account-panel character-detail">{image && <CachedImage src={image} cacheKey={imageAssetKey(snapshot.art)} alt={snapshot.art.profile.name}/>}<div><div className="character-name-row"><h2>{snapshot.art.profile.name}</h2>{unread[id]>0&&<CheckinDot/>}</div><p>{snapshot.art.profile.age}세 · {snapshot.art.profile.gender}</p><p>{snapshot.art.profile.personality}</p><p>{snapshot.art.profile.concept}</p></div></section>
       <div className="native-tabs" role="tablist" aria-label="캐릭터의 이야기"><button role="tab" aria-selected={tab === "chat"} onClick={() => setTab("chat")}>대화</button><button role="tab" aria-selected={tab === "novel"} onClick={() => setTab("novel")}>소설</button></div>
-      {tab === "chat" ? <section className="native-session-list" role="tabpanel" aria-label="대화 목록"><button disabled={busy} onClick={() => void run(async () => { await loadDocument(id); router.push("/ideal/chat"); }, "대화를 열었습니다.")}><MessageCircle size={26}/><div><h3>{snapshot.art.profile.name}와의 대화</h3><p>{snapshot.chat.archive?.filter(message => message.role === "assistant").at(-1)?.content.slice(0, 70) || "첫마디로 둘만의 이야기를 시작해보세요."}</p></div><ChevronRight size={18}/></button></section>
+      {tab === "chat" ? <section className="native-session-list" role="tabpanel" aria-label="대화 목록"><button disabled={busy} onClick={() => void run(async () => { await loadDocument(id); router.push("/ideal/chat"); }, "대화를 열었습니다.")}><MessageCircle size={26}/><div><h3 className="character-name-row">{snapshot.art.profile.name}와의 대화 {unread[id]>0&&<CheckinDot/>}</h3><p>{snapshot.chat.archive?.filter(message => message.role === "assistant").at(-1)?.content.slice(0, 70) || "첫마디로 둘만의 이야기를 시작해보세요."}</p></div><ChevronRight size={18}/></button></section>
       : <section className="native-session-list" role="tabpanel" aria-label="소설 목록">{novels.map(doc => <Link href={`/ideal/novels/${doc.id}`} key={doc.id}><BookOpen size={28}/><div><h3>{doc.title}</h3><p>{doc.chapter}편 · {libraryNovelComplete(doc) ? "완결" : "연재 중"}</p></div><ChevronRight size={18}/></Link>)}<button disabled={busy} onClick={() => void run(async () => { await loadDocument(id); router.push("/ideal/story"); }, "이야기를 열었습니다.")}><BookOpen size={24}/><div><h3>{snapshot.story.storyState?.chapter ? "이야기 이어 쓰기" : "새 이야기 시작하기"}</h3><p>다음 이야기의 컨셉을 추가할 수 있어요.</p></div><ChevronRight size={18}/></button></section>}</>
       : <section className="account-panel novel-reading-panel"><h2>{title || "나의 소설"}</h2><p>{snapshot.art.profile.name}의 이야기 · {snapshot.story.storyState?.chapter ?? 0}편 · {complete ? "완결" : "연재 중"}</p>
         {chapters.length > 0 && <SavedNovelPages chapters={chapters} selected={selected} onSelect={chapter => { setSelected(chapter); saveChapter(user?.id ?? "demo",id,chapter); }} snapshot={snapshot} />}
@@ -144,8 +145,9 @@ export function LibraryDetailScreen({ kind }: { kind: "character" | "novel" }) {
         <dl className="novel-sale-prices"><div><dt>회차별 판매금액</dt><dd><HeartText text={`${price.price}하트`}/></dd></div><div><dt>판매 수수료</dt><dd><HeartText text={`−${price.sellerFee}하트`}/></dd></div><div><dt>판매 후 수령</dt><dd><HeartText text={`${price.proceeds}하트 / 회차`}/></dd></div></dl>
         <form className="publish-form sale-form" onSubmit={event => void publish(event)}>{saleCoverAndTitle}<label>작품 소개<textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} disabled={busy}/></label><button disabled={busy || !canPublish || !title.trim()}>{busy ? "등록 중…" : "판매 등록하기"}</button></form>
         {notice && <p role="status"><HeartText text={notice}/></p>}
-      </BookshopDialog> : <section className="account-panel sale-panel"><h2>캐릭터 판매</h2>{sale ? saleToggle : <>
-        {snapshot.art.jobId ? <p>등록할 때 캐릭터 갤러리의 대화 이미지와 소설 삽화도 구매자에게 함께 제공돼요.</p> : <p>직접 생성한 캐릭터만 판매할 수 있습니다.</p>}
+      </BookshopDialog> : <section className="account-panel sale-panel"><h2>캐릭터 판매</h2>
+        {snapshot.art.jobId ? <p>현재 캐릭터 갤러리의 이미지와 판매 등록 후 이 캐릭터에 추가하는 이미지가 구매자에게 공유돼요.</p> : <p>직접 생성한 캐릭터만 판매할 수 있습니다.</p>}
+        {sale ? saleToggle : <>
         <form className="publish-form sale-form" onSubmit={event => void publish(event)}>{saleCoverAndTitle}<label>캐릭터 설명<textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} disabled={busy}/></label><button disabled={busy || !canPublish || !title.trim()}>{busy ? "등록 중…" : "서점에 판매 등록"}</button></form>
       </>}
       </section>}
@@ -234,26 +236,36 @@ function ListingBadges({ count = 0, registeredAt }: { count?: number; registered
   </span>;
 }
 export function StoreScreen() {
-  const { user, refresh } = useAccount(); const { importCharacter } = useStudioSession();
+  const { user, account, refresh } = useAccount();
   const confirm = useActionConfirm(); const [filter, setFilter] = useState<"character" | "chapter">("character");
   const [data, setData] = useState<{ listings: Listing[]; owned: string[] }>(); const [notice, setNotice] = useState(""); const [busy, setBusy] = useState(false);
   const [expandedNovels, setExpandedNovels] = useState<string[]>([]);
   const [selectedCharacterId, setSelectedCharacterId] = useState<string>();
   const [loading,setLoading]=useState(accountEnabled);
-  const [opening,setOpening]=useState(false);
-  useScreenLoading(loading||opening);
+  useScreenLoading(loading);
   const load = async (fresh = false) => { setLoading(true);try{if (fresh) invalidateApiReads(); setData(await jsonApi("/api/store"));}finally{setLoading(false);} };
-  async function openCharacter(id:string){setOpening(true);try{await importCharacter(await jsonApi(`/api/store?id=${id}`));}finally{setOpening(false);}}
   useEffect(() => { if (accountEnabled()) void load().catch(error => setNotice(errorText(error))); }, []);
-  async function run(work: () => Promise<unknown>, success: string) { if (busy) return; setBusy(true); setNotice(""); try { await work(); await refresh(); setNotice(success); } catch (error) { setNotice(errorText(error)); } finally { setBusy(false); } }
+  async function run(work: () => Promise<unknown>, success: string) { if (busy) return; setBusy(true); setNotice(""); try { await work(); await refresh(true); setNotice(success); } catch (error) { setNotice(errorText(error)); } finally { setBusy(false); } }
   const authorName = (listing: Listing) => listing.authorNickname?.trim();
+  async function buy(listing: Listing) {
+    const price = STORE_PRICE[listing.kind];
+    if (!await confirm({ title: "이 작품을 구매할까요?", description: listing.title, lines: [{ label: "사용 하트", value: `${price.price}하트` }], confirmLabel: "구매하기" })) return;
+    const character = listing.kind === "character";
+    await run(async () => {
+      await jsonApi("/api/store", { action: "buy", id: crypto.randomUUID(), listingId: listing.id });
+      if (character && user) invalidateCharacterPreviews(user.id, listing.id);
+      trackAnalyticsEvent(character ? "character_purchased" : "chapter_purchased");
+      await load();
+    }, character ? "구매한 캐릭터를 내 캐릭터에 등록했어요." : "구매했습니다.");
+  }
   function listingAction(listing: Listing) {
     const price = STORE_PRICE[listing.kind]; const purchased = data?.owned.includes(listing.id);
     const character = listing.kind === "character";
+    const registered = character && account?.documents.find(doc => doc.kind !== "chapter" && doc.listing_id === listing.id);
     return purchased ? character
-          ? <button disabled={busy} onClick={() => void run(() => openCharacter(listing.id), "구매한 콘텐츠를 열었습니다.")}>내 캐릭터로 사용</button>
+          ? registered ? <Link className="bookshop-read-link" href={`/ideal/characters/${registered.id}`}>캐릭터 보기</Link> : <span>구매 완료</span>
           : <Link className="bookshop-read-link" href={`/ideal/library/${listing.novel?.id ?? listing.id}?listing=${listing.id}`}>회차 읽기</Link>
-        : <button type="button" className="native-primary bookshop-purchase" aria-label={`${price.price}하트 구매`} disabled={busy || !listing.active} onClick={() => void (async () => { if (!await confirm({ title: "이 작품을 구매할까요?", description: listing.title, lines: [{ label: "사용 하트", value: `${price.price}하트` }], confirmLabel: "구매하기" })) return; await run(async () => { await jsonApi("/api/store", { action: "buy", id: crypto.randomUUID(), listingId: listing.id }); trackAnalyticsEvent(character ? "character_purchased" : "chapter_purchased"); await load(); }, "구매했습니다."); })()}><span className="purchase-heart-amount">{price.price}<Heart size={13} fill="currentColor" aria-hidden="true"/></span> 구매</button>;
+        : <button type="button" className="native-primary bookshop-purchase" aria-label={`${price.price}하트 구매`} disabled={busy || !listing.active} onClick={() => void buy(listing)}><span className="purchase-heart-amount">{price.price}<Heart size={13} fill="currentColor" aria-hidden="true"/></span> 구매</button>;
   }
   function listingCard(listing: Listing) {
     return <article className="store-listing bookshop-row" key={listing.id}>

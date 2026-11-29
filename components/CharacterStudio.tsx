@@ -4,7 +4,7 @@ import {useScreenLoading} from "./ScreenLoading";
 import PushBridge from "./PushBridge";
 import TokenUsage from "./TokenUsage";
 import CachedImage from "./CachedImage";
-import { NO_BACKGROUND } from "@/lib/characters/gallery";
+import { MAX_GALLERY_IMAGES, NO_BACKGROUND, type CharacterGalleryImage } from "@/lib/characters/gallery";
 import AccountMenu from "./AccountMenu";
 import AppFooter from "./AppFooter";
 import { useActionConfirm, useGenerationPolicyNotice } from "./ActionConfirm";
@@ -21,7 +21,7 @@ import { loadAccountImage } from "@/lib/platform/image-loader";
 import { accountEnabled } from "@/lib/account/client";
 import { isNative, saveFile } from "@/lib/platform/native";
 import { localSnapshot, snapshotSchema, sessionSnapshot, restoreSessions, type StudioSnapshot } from "@/lib/platform/snapshot";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import CharacterImage, { CharacterImageViewer } from "./CharacterImage";
@@ -46,6 +46,18 @@ import {
   characterStyleProfile,
 } from "@/lib/characters/schema";
 import { characterRenderStyle, characterStyleHeader, newCharacterRenderStyles, renderStyleLabels, selectableRenderStyle, type CharacterRenderStyle } from "@/lib/characters/render-style";
+import tenderSample from "@/benchmarkImg/tender.png";
+import fancySample from "@/benchmarkImg/fancy.png";
+import clearSample from "@/benchmarkImg/clear.png";
+import chibiSample from "@/benchmarkImg/chibi.png";
+
+const styleSamples = {
+  "cinematic-anime": tenderSample,
+  "detailed-game-anime": fancySample,
+  "modern-cel-anime": clearSample,
+  "chibi-game": chibiSample,
+};
+const defaultRenderStyle = newCharacterRenderStyles[0];
 
 type Message = { role: "user" | "assistant"; content: string };
 type StyleProfile = (typeof characterStyleProfile.options)[number];
@@ -62,7 +74,6 @@ type StudioSession = {
   editProfile: () => void;
   visuals: ReturnType<typeof useCharacterGallery>;
   loadDocument: (id: string) => Promise<void>;
-  importCharacter: (value: Record<string, unknown>) => Promise<void>;
   flushSave: () => Promise<void>;
   deleteCharacter: (id: string) => Promise<void>;
   rewindToken?: string;
@@ -78,10 +89,30 @@ export function CharacterCreationScreen() {
   return useStudioSession().creation;
 }
 export function CharacterGalleryScreen() {
-  const { visuals } = useStudioSession();
+  const { art, visuals } = useStudioSession();
   const router = useRouter();
   const [from, setFrom] = useState<"chat" | "story">();
   useEffect(() => { const value = new URLSearchParams(location.search).get("from"); if (value === "chat" || value === "story") setFrom(value); }, []);
+  const addSharedImages = useEffectEvent((images: (Omit<CharacterGalleryImage, "blob" | "jobId"> & { jobId: string })[]) => {
+    const known = new Set(visuals.images.map(image => image.jobId));
+    const additions = images.filter(image => !known.has(image.jobId)).slice(0, MAX_GALLERY_IMAGES - visuals.images.length);
+    if (!additions.length) return;
+    visuals.restoreRemoteImages(
+      additions.map(({ url: _url, thumbnailUrl: _thumbnail, ...image }) => image),
+      Object.fromEntries(additions.map(image => [image.jobId, image.url])),
+      visuals.backgrounds,
+      Object.fromEntries(additions.flatMap(image => image.thumbnailUrl ? [[image.jobId, image.thumbnailUrl]] : [])),
+    );
+  });
+  const listingId = art?.listingId;
+  useEffect(() => {
+    if (!from || !listingId) return;
+    let current = true;
+    void jsonApi(`/api/store?id=${encodeURIComponent(listingId)}&gallery=1`).then(data => {
+      if (current && Array.isArray(data.images)) addSharedImages(data.images);
+    }).catch(() => { /* Previously loaded images remain available. */ });
+    return () => { current = false; };
+  }, [from, listingId, art?.url]);
   return <CharacterGallery images={from ? visuals.images : visuals.archive} mode={from} onOriginalLoaded={visuals.originalLoaded} onApply={from ? id => { visuals.selectBackground(from, id); router.push(`/ideal/${from}`); } : undefined} />;
 }
 export function CharacterActivityScreen({ mode }: { mode: "chat" | "story" }) {
@@ -179,7 +210,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
   const [confirmingCharacter, setConfirmingCharacter] = useState(false);
   const profileFields = useRef<HTMLFieldSetElement>(null);
   const [draft, setDraft] = useState({ name: "", age: "", gender: "", appearance: "", personality: "", funElement: "", concept: "" });
-  const [selectedRenderStyle, setSelectedRenderStyle] = useState("");
+  const [selectedRenderStyle, setSelectedRenderStyle] = useState<(typeof newCharacterRenderStyles)[number]>(defaultRenderStyle);
   function focusCreation(target: "result" | "profile") {
     requestAnimationFrame(() => {
       if (target === "profile") {
@@ -240,7 +271,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     const metadataRows = gallery.length === data.gallery.length ? data.gallery : data.gallery.filter(image => image.id !== "original");
     visuals.restoreImages(gallery.flatMap((image, index) => { const metadata = data.gallery.find(meta => meta.id === image.id) ?? metadataRows[index]; return metadata ? [{ ...metadata, blob: image.blob }] : []; }), data.backgrounds);
     setDraft({ ...data.art.profile, age: String(data.art.profile.age), gender: data.art.profile.gender ?? "", appearance: data.art.profile.appearance ?? "", funElement: data.art.profile.funElement ?? "" });
-    setSelectedRenderStyle(selectableRenderStyle.safeParse(data.art.renderStyle).data ?? "");
+    setSelectedRenderStyle(selectableRenderStyle.safeParse(data.art.renderStyle).data ?? defaultRenderStyle);
     setArt({ ...data.art, url }); setMessages([]); if(navigate)router.push(accountEnabled() ? "/ideal/new" : "/ideal");
   }
   async function persistSnapshot(snapshot: StudioSnapshot, currentOwner: string) {
@@ -333,29 +364,6 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     const blob = original;
     if (load === loadSequence.current && currentOwner === owner.current && !suppressedDocuments.current.has(id) && (!expectedPath||currentPath.current===expectedPath)) restore(data, blob, gallery, navigate);
     }finally{if(load===loadSequence.current)setDocumentLoad({path:loadingPath,loading:false});}
-  }
-  async function importCharacter(value: Record<string, unknown>) {
-    const content = value.content as { profile?: unknown; description?: string; renderStyle?: unknown };
-    const profile = characterProfileSchema.parse(content?.profile);
-    if (typeof value.imageUrl !== "string") throw new Error("캐릭터 이미지를 찾지 못했습니다.");
-    const currentOwner = owner.current;
-    const blob = await loadAccountImage(currentOwner, imageAssetKey({ listingId: String(value.id) }), value.imageUrl);
-    if (art && previous.current) await saveCloud();
-    if (currentOwner !== owner.current) return;
-    cancel(); visuals.clear(); sessions.current = createStudioSessions(); documentId.current = crypto.randomUUID(); setRewindToken(undefined);
-    previous.current = blob; const url = URL.createObjectURL(blob);
-    visuals.registerOriginal(blob, url, profile.name, { listingId: String(value.id) });
-    const images = Array.isArray(value.images) ? value.images : [];
-    visuals.restoreRemoteImages(
-      images.map(({ url: _source, thumbnailUrl: _thumbnail, ...image }) => image),
-      Object.fromEntries(images.map(image => [image.jobId, image.url])),
-      {},
-      Object.fromEntries(images.filter(image => image.thumbnailUrl).map(image => [image.jobId, image.thumbnailUrl])),
-    );
-    const renderStyle = characterRenderStyle.safeParse(content.renderStyle).data;
-    setSelectedRenderStyle(selectableRenderStyle.safeParse(renderStyle).data ?? "");
-    setArt({ url, title: profile.name, summary: "구매한 캐릭터", prompt: "", style: "neutral", renderStyle, description: content.description ?? profile.concept, profile, width: 0, height: 0, listingId: String(value.id) });
-    setDraft({ ...profile, age: String(profile.age), gender: profile.gender ?? "", appearance: profile.appearance ?? "", funElement: profile.funElement ?? "" }); router.push(accountEnabled() ? "/ideal/new" : "/ideal");
   }
   const snapshotRef = useRef<() => void>(() => undefined);
   const cloudQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -459,7 +467,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     router.replace(accountEnabled() ? "/ideal/new" : "/ideal", { scroll: false });
     if (menu === "image") focusCreation("profile");
     setDraft({ name: "", age: "", gender: "", appearance: "", personality: "", funElement: "", concept: "" });
-    setSelectedRenderStyle("");
+    setSelectedRenderStyle(defaultRenderStyle);
     previous.current = null;
     setError("");
     setStatus("새로운 캐릭터의 분위기를 설명해주세요.");
@@ -504,7 +512,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
       const body = new FormData();
       body.set("messages", JSON.stringify([user]));
       body.set("profile", JSON.stringify(profile));
-      if (selectedRenderStyle) body.set("renderStyle", selectedRenderStyle);
+      body.set("renderStyle", selectedRenderStyle);
       const attempt = await beginImageAttempt(owner.current, "character", body);
       const response = await usageImageFetch("캐릭터 생성", "/api/characters", {
         method: "POST",
@@ -515,6 +523,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
       attempt.remember(response);
       if (!response.ok) {
         const data = await response.json().catch(() => null);
+        if (response.status === 422) window.dispatchEvent(new Event("maite-account-refresh"));
         throw new Error(
           data?.error || "이미지를 생성하지 못했습니다. 다시 시도해주세요.",
         );
@@ -605,10 +614,19 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
               <option value="" disabled>선택해주세요</option>
               {CHARACTER_GENDERS.map(gender => <option key={gender} value={gender}>{gender}</option>)}
             </select></label>
-            <label>화풍<select form="character-generation" name="renderStyle" value={selectedRenderStyle} onChange={event => setSelectedRenderStyle(event.target.value)}>
-              <option value="">무작위</option>
-              {newCharacterRenderStyles.map(style => <option key={style} value={style}>{renderStyleLabels[style]}</option>)}
-            </select></label>
+            <div className="character-style-picker">
+              <span>화풍</span>
+              <div className="character-style-options" role="radiogroup" aria-label="화풍">
+                {newCharacterRenderStyles.map(style => {
+                  const sample = styleSamples[style];
+                  return <label key={style} className="character-style-option">
+                    <input type="radio" name="renderStyle" form="character-generation" value={style} checked={selectedRenderStyle === style} onChange={() => setSelectedRenderStyle(style)} />
+                    <img src={typeof sample === "string" ? sample : sample.src} alt="" />
+                    <span>{renderStyleLabels[style]}</span>
+                  </label>;
+                })}
+              </div>
+            </div>
             <label>외모<textarea aria-label="외모" form="character-generation" name="appearance" maxLength={1000} value={draft.appearance} onChange={event => setDraft({ ...draft, appearance: event.target.value })} placeholder="머리색, 눈동자, 얼굴, 체형 등 원하는 외모를 적어주세요 (선택)" /></label>
             <label>성격<textarea aria-label="성격" form="character-generation" name="personality" required maxLength={1000} value={draft.personality} onChange={event => { event.target.setCustomValidity(""); setDraft({ ...draft, personality: event.target.value }); }} placeholder="캐릭터의 성격을 적어주세요" /></label>
             <label>재미요소<textarea aria-label="재미요소" form="character-generation" name="funElement" maxLength={1000} value={draft.funElement} onChange={event => setDraft({ ...draft, funElement: event.target.value })} placeholder="예: 서로 지기 싫어 티격태격하지만 결정적일 때는 편들어 줌 (선택)" /></label>
@@ -645,7 +663,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
               </button>
               {busy && <button type="button" className="character-generation-cancel" onClick={cancel} aria-label="이미지 생성 취소"><X size={17} /> 생성 취소</button>}
             </form>
-            <p role="status">{!art && !busy ? status : "입력한 컨셉으로 캐릭터를 생성합니다."}</p>
+            <p role="status">{!art && !busy ? status : "입력한 컨셉으로 캐릭터를 생성합니다."}<br/>정책을 위반한 캐릭터는 생성되지 않으며 하트가 차감될 수 있습니다.</p>
           </div>
         </section>
         </div>
@@ -693,7 +711,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
       </div>
   );
   return (
-    <StudioContext.Provider value={{ creation, art, activityRestoring, activityRestoreError:activityRestore?.path===pathname?activityRestore.error:"", characterDocumentId: documentId.current, sessions: sessions.current, openMenu, startNewCharacter, editProfile, visuals, loadDocument: loadCloud, importCharacter, deleteCharacter, rewindToken, rewindStory, flushSave: async () => { if (art && accountEnabled() && user) await saveCloud(); } }}>
+    <StudioContext.Provider value={{ creation, art, activityRestoring, activityRestoreError:activityRestore?.path===pathname?activityRestore.error:"", characterDocumentId: documentId.current, sessions: sessions.current, openMenu, startNewCharacter, editProfile, visuals, loadDocument: loadCloud, deleteCharacter, rewindToken, rewindStory, flushSave: async () => { if (art && accountEnabled() && user) await saveCloud(); } }}>
     <CheckinInbox key={user?.id ?? "demo"}><div ref={app} className={`chat-app character-app ${menu === "chat" || menu === "story" ? "is-character-reading" : ""} ${menu === "chat" ? "is-character-chat" : ""}`}>
       <header className="chat-header">
         <Link href="/ideal/mypage" className="native-user" aria-label="내 프로필"><span className="native-avatar">{account?.avatarUrl ? <CachedImage src={account.avatarUrl} cacheKey={`profile:${account.avatarUrl.split("?")[0]}`} alt=""/> : (account?.profile?.display_name || "당신").slice(0, 1)}</span><strong>{account?.profile?.display_name || "당신"}</strong></Link>

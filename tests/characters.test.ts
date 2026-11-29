@@ -523,6 +523,56 @@ test("image retries reuse the approved brief, replace it after an input change a
  assert.deepEqual(sources.map(source => source.reusedBrief), [false, true, false]);
 });
 
+test("image billing shares model policy rejections across generation types and excludes cached rejections", async t => {
+ const keys = ["OPENAI_API_KEY", "ACCOUNT_FEATURES_ENABLED", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
+ const values = keys.map(key => process.env[key]);
+ Object.assign(process.env, { OPENAI_API_KEY:"fixture", ACCOUNT_FEATURES_ENABLED:"true", NEXT_PUBLIC_SUPABASE_URL:"https://db.example", SUPABASE_SERVICE_ROLE_KEY:"test-key" });
+ t.after(() => keys.forEach((key,index) => { if (values[index] === undefined) delete process.env[key]; else process.env[key] = values[index]; }));
+ let now = Date.parse("2031-07-01T00:00:00Z");
+ t.mock.method(Date, "now", () => now);
+ let moderationBlocked = true, renders = 0;
+ const calls: string[] = [];
+ const user = crypto.randomUUID();
+ t.mock.method(globalThis,"fetch",async(input:unknown,init?:RequestInit)=>{
+  const url = String(input);
+  if(url.includes("/auth/v1/user"))return Response.json({id:user,role:"authenticated",aud:"authenticated"});
+  if(url.includes("/rpc/claim_image_checkpoint"))return Response.json({});
+  if(url.includes("/image_generation_checkpoints"))return new Response(null,{status:204});
+  if(url.includes("/rpc/reserve_generation_v2"))return Response.json({status:"reserved"});
+  if(url.includes("/generation_jobs"))return Response.json([{id:user}]);
+  if(url.includes("/rpc/finish_generation")){calls.push("ordinary");return Response.json(null);}
+  if(url.includes("/rpc/finish_image_policy_rejection")){calls.push("policy");return Response.json(null);}
+  if(url.endsWith("/moderations"))return Response.json({results:[{categories:{"sexual/minors":moderationBlocked}}]});
+  if(url.endsWith("/responses")){
+   if (JSON.parse(String(init?.body)).instructions.includes("Honor confirmed location")) return Response.json({error:{code:"content_policy_violation"}},{status:400});
+   return Response.json({status:"completed",output:[{content:[{type:"output_text",text:JSON.stringify({title:"캐릭터",summary:"장면",prompt:"A person sitting by a window.",styleProfile:"neutral"})}]}]});
+  }
+  if (url.endsWith("/generations")) { renders++; return Response.json({error:{code:"moderation_blocked"}},{status:400}); }
+  throw Error("Unexpected request");
+ });
+ const send = (attempt: string, retry?: string, kind?: "outfit" | "illustration") => {
+  now += 61000;
+  const form=new FormData(); form.set("messages",JSON.stringify([{role:"user",content:"도서관에서 책을 읽는 친구"}]));
+  if (kind) {
+   form.set("profile", JSON.stringify({name:"서하",age:25,gender:"여성",personality:"조용함",concept:"도서관에서 일하는 친구"}));
+   form.set("scene", JSON.stringify({kind,context:"창가에서 책장을 정리했다."}));
+   form.set("image",new Blob([new Uint8Array([255,216,255,217])],{type:"image/jpeg"}),"character.jpg");
+  }
+  return POST(new Request("http://localhost/api/characters",{method:"POST",headers:{Authorization:"Bearer fixture","X-Request-Id":crypto.randomUUID(),"X-Image-Attempt":attempt,...(retry?{"X-Image-Retry":retry}:{})},body:form}));
+ };
+ assert.equal((await send(crypto.randomUUID())).status,422);
+ moderationBlocked = false;
+ const attempt=crypto.randomUUID(), first=await send(attempt);
+ assert.equal(first.status,422);
+ const token=first.headers.get("X-Image-Retry");
+ assert.ok(token);
+ assert.equal((await send(attempt,token)).status,422);
+ for (const kind of ["outfit","illustration"] as const) assert.equal((await send(crypto.randomUUID(),undefined,kind)).status,422);
+ assert.deepEqual(calls,["ordinary","policy","ordinary","policy","policy"]);
+ assert.equal(renders,1);
+ assert.deepEqual(Object.keys(await first.json()),["error"]);
+});
+
 test("image retry tokens reject tampering, expiry and a different account or request", t => {
  const original=process.env.SUPABASE_SERVICE_ROLE_KEY;
  process.env.SUPABASE_SERVICE_ROLE_KEY="test-only-key";

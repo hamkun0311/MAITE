@@ -24,12 +24,32 @@ export async function GET(request: Request) {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
     const { db, user } = await measure("auth", () => requireAccount(request));
     const url = new URL(request.url); const jobId = url.searchParams.get("job"); const docId = url.searchParams.get("document");
+    if (url.searchParams.get("wallet") === "1") {
+      const result = await measure("wallet_db", () => db.from("wallets").select("transferable,bonus,free_chats").eq("user_id", user.id).single());
+      if (result.error || !result.data) throw new AccountError("하트 잔액을 불러오지 못했습니다.", 503);
+      return Response.json({ wallet: result.data }, { headers });
+    }
+    if (url.searchParams.get("history") === "1") {
+      const before = z.string().regex(/^[1-9]\d{0,18}$/).refine(value => BigInt(value) <= 9223372036854775807n).nullable().parse(url.searchParams.get("before"));
+      const pageSize = 30;
+      let query = db.from("heart_ledger").select("entry:id::text,transferable,bonus,reason,created_at")
+        .eq("user_id", user.id).or("transferable.neq.0,bonus.neq.0").order("id", { ascending: false }).limit(pageSize + 1);
+      if (before) query = query.lt("id", before);
+      const { data, error } = await measure("history_db", () => query);
+      if (error || !data) throw new AccountError("하트 사용 이력을 불러오지 못했습니다.", 503);
+      const entries = data.slice(0, pageSize);
+      return Response.json({ entries, next: data.length > pageSize ? entries.at(-1)?.entry : undefined }, { headers });
+    }
     if (url.searchParams.get("previews") === "1") {
-      const { data, error } = await measure("images_db", () => db.from("generation_jobs").select("id,storage_path").eq("user_id", user.id).eq("kind", "character").eq("status", "completed").not("storage_path", "is", null).order("created_at", { ascending: false }).limit(200));
-      if (error) throw new AccountError("캐릭터 이미지를 불러오지 못했습니다.", 503);
-      const paths = (data ?? []).map(row => row.storage_path as string);
+      const [jobs, orders] = await measure("images_db", () => Promise.all([
+        db.from("generation_jobs").select("id,storage_path").eq("user_id", user.id).eq("kind", "character").eq("status", "completed").not("storage_path", "is", null).order("created_at", { ascending: false }).limit(200),
+        db.from("store_orders").select("listing:store_listings!inner(id,storage_path)").eq("buyer_id", user.id).eq("listing.kind", "character").not("listing.storage_path", "is", null).order("created_at", { ascending: false }).limit(200),
+      ]));
+      if (jobs.error || orders.error) throw new AccountError("캐릭터 이미지를 불러오지 못했습니다.", 503);
+      const rows = [...(jobs.data ?? []), ...(orders.data ?? []).flatMap(({ listing }) => listing ?? [])];
+      const paths = rows.map(row => row.storage_path as string);
       const urls = await measure("storage_sign", () => signedImages.get(db, user.id, paths.flatMap(path => [path, thumbnailPath(path)])));
-      return Response.json({ images: Object.fromEntries((data ?? []).flatMap(row => {
+      return Response.json({ images: Object.fromEntries(rows.flatMap(row => {
         const url = urls.get(thumbnailPath(row.storage_path)) || urls.get(row.storage_path); return url ? [[row.id, url]] : [];
       })) }, { headers });
     }
@@ -59,7 +79,7 @@ export async function GET(request: Request) {
     const results = await measure("account_db", () => Promise.all([
       db.from("wallets").select("transferable,bonus,free_chats").eq("user_id", user.id).single(),
       db.from("profiles").select("display_name").eq("id", user.id).single(),
-      db.from("documents").select("id,title,kind,updated_at,character_name:payload->art->profile->>name,job_id:payload->art->>jobId,source_id:payload->>id,chapter:payload->story->storyState->>chapter,novel_id:payload->story->>documentId,next_goal:payload->story->storyState->>nextChapterGoal,series_start:payload->story->storyState->>seriesStartChapter,series_ending:payload->story->storyState->seriesArc->>endingMode").eq("user_id", user.id).is("deleted_at", null).order("updated_at", { ascending: false }).limit(200),
+      db.from("documents").select("id,title,kind,updated_at,character_name:payload->art->profile->>name,job_id:payload->art->>jobId,listing_id:payload->art->>listingId,source_id:payload->>id,chapter:payload->story->storyState->>chapter,novel_id:payload->story->>documentId,next_goal:payload->story->storyState->>nextChapterGoal,series_start:payload->story->storyState->>seriesStartChapter,series_ending:payload->story->storyState->seriesArc->>endingMode").eq("user_id", user.id).is("deleted_at", null).order("updated_at", { ascending: false }).limit(200),
     ]));
     if (results.some(result => result.error)) throw new AccountError("계정 정보를 불러오지 못했습니다. DB 마이그레이션을 확인해주세요.", 503);
     const savedProfile = userProfileSchema.safeParse(user.user_metadata?.maite_profile);

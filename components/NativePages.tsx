@@ -1,5 +1,5 @@
 "use client";
-import {useCheckinInbox} from "./CheckinInbox";
+import { CheckinDot, useCheckinInbox } from "./CheckinInbox";
 import CharacterThumbnail from "./CharacterThumbnail";
 import { imageAssetKey } from "@/lib/platform/image-cache";
 import { cachedCharacterPreviews, characterPreviews } from "@/lib/platform/character-previews";
@@ -23,7 +23,7 @@ type StoreResult = { title: string; description: string; success?: boolean; refr
 export function StudioHomeScreen() { return accountEnabled() ? <CharactersScreen/> : <CharacterCreationScreen/>; }
 
 export function CharactersScreen() {
-  const { account, user, refresh } = useAccount(); const { art, openMenu, flushSave, startNewCharacter } = useStudioSession();
+  const { account, user } = useAccount(); const { art, characterDocumentId, openMenu, flushSave, startNewCharacter } = useStudioSession();
   const unread=useCheckinInbox();
   const [previewState, setPreviews] = useState(() => ({ owner: user?.id, images: cachedCharacterPreviews(user?.id || "demo") })), [error, setError] = useState("");
   const previews = previewState.owner === user?.id ? previewState.images : cachedCharacterPreviews(user?.id || "demo");
@@ -31,8 +31,12 @@ export function CharactersScreen() {
   const characters = account?.documents.filter(doc => doc.kind === "studio" || doc.kind === "character") ?? [];
   return <main className="native-page characters-page"><div className="native-page-title"><div><h1>나의 캐릭터</h1><p>오늘은 누구와 이야기를 나눌까요?</p></div><Link href="/ideal/new" aria-label="새 캐릭터 만들기" onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); startNewCharacter(); }}><Plus size={23}/></Link></div>
     <div className="native-section-title"><h2>함께하는 캐릭터 <span>{characters.length || (art ? 1 : 0)}</span></h2></div>
-    <div className="native-character-grid">{art && !characters.some(doc => doc.character_name === art.profile.name) && <button className="native-character-card" type="button" onClick={() => openMenu("image")}><CharacterThumbnail src={art.url} alt={art.profile.name}/><div><h3>{art.profile.name}</h3><p>우리의 이야기를 이어가요</p><span><Heart size={12}/> 함께하는 중</span></div></button>}
-      {characters.map(doc => <Link className="native-character-card" href={`/ideal/characters/${doc.id}`} key={doc.id}>{doc.job_id || (art && art.profile.name === doc.character_name && art.url) ? <CharacterThumbnail src={(doc.job_id && previews[doc.job_id]) || (art?.profile.name === doc.character_name ? art?.url || "" : "")} cacheKey={imageAssetKey({ jobId: doc.job_id, id: doc.id }, "thumbnail")} alt={doc.character_name || doc.title}/> : <div className="character-placeholder"><UserRound size={56}/></div>}<div><div className="character-name-row"><h3>{doc.character_name || doc.title}</h3>{unread[doc.id]>0&&<small className="checkin-arrival-badge">안부 도착</small>}</div><p>대화와 소설을 이어가세요</p><span><BookOpen size={12}/> {Number(doc.chapter) > 0 ? `이야기 ${doc.chapter}편` : "새로운 이야기를 기다려요"}</span></div></Link>)}
+    <div className="native-character-grid">{art && !characters.some(doc => doc.id === characterDocumentId) && <button className="native-character-card" type="button" onClick={() => openMenu("image")}><CharacterThumbnail src={art.url} alt={art.profile.name}/><div><h3>{art.profile.name}</h3><p>우리의 이야기를 이어가요</p><span><Heart size={12}/> 함께하는 중</span></div></button>}
+      {characters.map(doc => {
+        const previewId = doc.job_id || doc.listing_id;
+        const activeUrl = doc.id === characterDocumentId ? art?.url : undefined;
+        return <Link className="native-character-card" href={`/ideal/characters/${doc.id}`} key={doc.id}>{previewId || activeUrl ? <CharacterThumbnail src={(previewId && previews[previewId]) || activeUrl || ""} cacheKey={imageAssetKey({ jobId: doc.job_id, listingId: doc.listing_id, id: doc.id }, "thumbnail")} alt={doc.character_name || doc.title}/> : <div className="character-placeholder"><UserRound size={56}/></div>}<div><div className="character-name-row"><h3>{doc.character_name || doc.title}</h3>{unread[doc.id]>0&&<CheckinDot/>}</div><p>대화와 소설을 이어가세요</p><span><BookOpen size={12}/> {Number(doc.chapter) > 0 ? `이야기 ${doc.chapter}편` : "새로운 이야기를 기다려요"}</span></div></Link>;
+      })}
       <Link className="new-character-card" href="/ideal/new" onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); startNewCharacter(); }}><div><Plus size={32}/></div><h3>새로운 인연</h3><p>나만의 캐릭터 만들기</p></Link>
     </div>{!characters.length && !art && <div className="native-empty"><UsersRound size={35}/><h2>첫 번째 인연을 만나보세요</h2><p>뉴페이스에서 원하는 캐릭터를 만들 수 있어요.</p></div>}{error && <p role="status">{error}</p>}
   </main>;

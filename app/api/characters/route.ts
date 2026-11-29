@@ -106,7 +106,7 @@ function promptPreview(prompt: string) {
 
 export const OPTIONS = preflight;
 export const POST = withGeneration(handle, true);
-async function handle(request: Request, _story?: unknown, owner?: string) {
+async function handle(request: Request, _story?: unknown, owner?: string, onPolicyRejection?: () => void) {
   let retry: ReturnType<typeof imageRetryToken>;
   let progress: ImageRetryProgress = {};
   const records = new Map<string, UsageRecord>();
@@ -358,7 +358,10 @@ async function handle(request: Request, _story?: unknown, owner?: string) {
       },
     });
   } catch (error) {
-    if (error instanceof RequestError && error.policyRejected) progress = { rejection: error.message };
+    if (error instanceof RequestError && error.policyRejected) {
+      if (records.size > 0) onPolicyRejection?.();
+      progress = { rejection: error.message };
+    }
     const status =
       error instanceof RequestError
         ? error.status

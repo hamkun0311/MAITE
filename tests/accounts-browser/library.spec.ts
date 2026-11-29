@@ -202,10 +202,15 @@ test("character creation uses automatic framing without camera detail inputs",as
   return route.fulfill({headers:{"Content-Type":"image/jpeg","X-Job-Id":jobId,"X-Character-Render-Style":"modern-cel-anime"},body:jpeg});
  });
  await page.goto("/ideal/new");await fillCharacterProfile(page);
- const styles = page.getByRole("combobox", { name: "화풍", exact: true });
- await expect(styles).toHaveValue("");
- await expect(styles.locator("option")).toHaveText(["무작위", "부드러운", "화려한", "또렷한", "귀여운"]);
- await styles.selectOption({ label: "또렷한" });
+ const styles = page.getByRole("radiogroup", { name: "화풍", exact: true });
+ await expect(styles.getByRole("radio", { name: "부드러운", exact: true })).toBeChecked();
+ await expect(styles.getByRole("radio")).toHaveCount(4);
+ await expect.poll(() => styles.locator("img").evaluateAll(images => images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
+ const cards = await styles.locator("label").evaluateAll(labels => labels.map(label => label.getBoundingClientRect().top));
+ expect(new Set(cards).size).toBe(1);
+ await styles.getByText("또렷한", { exact: true }).click();
+ await expect(styles.getByRole("radio", { name: "또렷한", exact: true })).toBeChecked();
+ await expect(page.getByText("정책을 위반한 캐릭터는 생성되지 않으며 하트가 차감될 수 있습니다.", { exact: false })).toBeVisible();
  await expect(page.locator(".image-framing-fields")).toHaveCount(0);
  await expect(page.getByLabel("촬영 범위",{exact:true})).toHaveCount(0);
  const saved = page.waitForRequest(request => request.url().endsWith("/api/account") && request.method() === "POST" && request.postDataJSON().action === "save");
@@ -624,6 +629,30 @@ test("the store and account screen display red and blue balances separately", as
  }
 });
 
+test("menu navigation refreshes the wallet and opens private heart history", async ({ page }) => {
+  await signIn(page); await accountRoutes(page);
+  let sellerBalance = 1000;
+  await page.route("**/api/account?wallet=1", route => route.fulfill({ json: { wallet: { transferable: sellerBalance, bonus: 5, free_chats: 5 } } }));
+  await page.route("**/api/account?history=1**", route => {
+    const before = new URL(route.request().url()).searchParams.get("before");
+    const entry = { created_at: "2026-11-29T07:00:00Z", transferable: 25, bonus: 0 };
+    return route.fulfill({ json: before === "50"
+      ? { entries: [{ ...entry, entry: "49", reason: "store_purchase", transferable: -20, bonus: -10 }] }
+      : { entries: [{ ...entry, entry: "50", reason: "store_sale" }], next: "50" } });
+  });
+  await page.goto("/ideal/characters");
+  await expect(page.getByRole("link", { name: "하트 스토어" })).toHaveAttribute("aria-description", /1,000개/);
+  sellerBalance = 1025;
+  await page.getByRole("link", { name: "내 정보", exact: true }).click();
+  await expect(page.locator(".wallet-balance-red strong")).toHaveText("1,025");
+  await page.getByRole("link", { name: "하트 사용 이력" }).click();
+  await expect(page.getByText("서점 판매 수익")).toBeVisible();
+  await expect(page.getByLabel("빨간 하트 25개 획득")).toBeVisible();
+  await page.getByRole("button", { name: "더 보기" }).click();
+  await expect(page.getByText("서점 구매", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("파란 하트 10개 사용")).toBeVisible();
+});
+
 test("character thumbnails reuse display URLs after six minutes and restore from disk before metadata", async ({page}) => {
  await signIn(page);await accountRoutes(page);
  let downloads=0,previewReads=0,hold=false,offline=false;
@@ -938,14 +967,14 @@ test("scene keywords appear in image confirmation dialogs rather than generation
  let images=0;await page.route("**/api/characters",route=>{images++;return route.abort();});
  await page.goto(`/ideal/characters/${characterId}`);await page.getByRole("tabpanel",{name:"대화 목록"}).getByRole("button").click();
  const button=page.getByRole("button",{name:"이미지 생성",exact:true});await expect(button.locator("small")).toHaveCount(0);await button.click();
- const popup=page.getByRole("dialog");await expect(popup.locator(".scene-details-list dt")).toHaveText(["장소","의상","등장인물"]);await expect(popup.getByLabel("장면 장소")).toHaveValue("");await expect(popup.getByLabel("장면 의상")).toHaveValue("");await expect(popup.locator(".scene-details-list dd").last()).toHaveText("희진 (이미지 대상)");await expect(popup.getByText("부적절한 내용은 AI가 정상적으로 생성하지 않습니다.",{exact:true})).toBeVisible();
+ const popup=page.getByRole("dialog");await expect(popup.locator(".scene-details-list dt")).toHaveText(["장소","의상","등장인물"]);await expect(popup.getByLabel("장면 장소")).toHaveValue("");await expect(popup.getByLabel("장면 의상")).toHaveValue("");await expect(popup.locator(".scene-details-list dd").last()).toHaveText("희진 (이미지 대상)");await expect(popup.getByText("정책을 위반한 이미지는 생성되지 않으며 하트가 차감될 수 있습니다.",{exact:true})).toBeVisible();
  await popup.getByRole("button",{name:"취소",exact:true}).click();expect(images).toBe(0);
  await page.goto(`/ideal/characters/${characterId}`);
  await page.getByRole("tab",{name:"소설",exact:true}).click();await page.getByRole("tabpanel",{name:"소설 목록"}).getByRole("button").click();
  const illustration=page.getByRole("button",{name:"삽화 생성",exact:true});await expect(illustration.locator("small")).toHaveCount(0);await illustration.click();
  await expect(popup.getByLabel("장면 장소")).toHaveValue("");await expect(popup.getByLabel("장면 의상")).toHaveValue("");
  await expect(popup.getByLabel("삽화 대상 인물")).toHaveValue("");await expect(popup.locator("datalist")).toHaveCount(0);
- await expect(popup.locator(".scene-details-list dd").last()).toHaveText("민수");await expect(popup.getByText("부적절한 내용은 AI가 정상적으로 생성하지 않습니다.",{exact:true})).toBeVisible();
+ await expect(popup.locator(".scene-details-list dd").last()).toHaveText("민수");await expect(popup.getByText("정책을 위반한 이미지는 생성되지 않으며 하트가 차감될 수 있습니다.",{exact:true})).toBeVisible();
  await popup.getByRole("button",{name:"취소",exact:true}).click();expect(images).toBe(0);
 });
 
@@ -1005,7 +1034,7 @@ test("blank illustration fields allow automatic scene selection",async({page})=>
  await page.getByRole("button",{name:"삽화 생성",exact:true}).click();
  const popup=page.getByRole("dialog"),generate=popup.getByRole("button",{name:"그림 만들기",exact:true});
  await expect(generate).toBeEnabled();expect(calls).toBe(0);
- await expect(popup.getByText("부적절한 내용은 AI가 정상적으로 생성하지 않습니다.",{exact:true})).toBeVisible();await generate.click();
+ await expect(popup.getByText("정책을 위반한 이미지는 생성되지 않으며 하트가 차감될 수 있습니다.",{exact:true})).toBeVisible();await generate.click();
  await expect(page.locator(".character-visual-error")).toContainText("검증용 생성 중단");expect(selection).toMatchObject({confirmed:true,targetConfirmed:false});expect(calls).toBe(1);
  for (const key of ["location","outfit","target"]) expect(selection).not.toHaveProperty(key);
 });
@@ -1173,7 +1202,10 @@ test("the bookshop hides owned sales, and private details can pause or resume th
     await page.goto(path);
     if (listingId === ownNovel.id) await expect(page.getByRole("button", {name:"서점에 판매 등록"})).toHaveText("새 회차 등록");
     const toggle=page.getByRole("switch",{name:"판매 상태"});
-    await expect(toggle).toBeChecked(); await toggle.click(); await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeChecked();
+    if (listingId === ownNovel.id) await expect(toggle).toHaveCSS("background-color", "rgb(241, 235, 255)");
+    await toggle.click(); await expect(toggle).not.toBeChecked();
+    if (listingId === ownNovel.id) await expect(toggle).toHaveCSS("background-color", "rgb(247, 244, 251)");
     await toggle.click(); await expect(toggle).toBeChecked();
     expect(actions.slice(-2)).toMatchObject([{listingId,active:false},{listingId,active:true}]);
   }
@@ -1255,28 +1287,60 @@ test("store groups a complete work, charges per chapter, and opens purchased pro
   await expect(page.locator(".saved-novel-background")).toBeVisible();
 });
 
-test("a purchased character imports its related images into the character gallery", async ({ page }) => {
+test("a character purchase immediately registers its character and refreshes shared images in the scene gallery", async ({ page }) => {
   await signIn(page); await accountRoutes(page);
   const listing = "55555555-5555-4555-8555-555555555555";
   const outfit = "66666666-6666-4666-8666-666666666666";
   const illustration = "77777777-7777-4777-8777-777777777777";
+  const later = "88888888-8888-4888-8888-888888888888";
   const result = { id: listing, kind: "character", seller_id: characterId, title: "희진", active: true, description: "", characterName: "희진" };
-  await page.route("**/api/store**", route => new URL(route.request().url()).searchParams.has("id")
-    ? route.fulfill({ json: { ...result, content: { profile: snapshot.art.profile, renderStyle: "storybook-gouache" }, imageUrl: "https://example.test/image.jpg",
-      images: [
-        { id: "purchased-" + outfit, jobId: outfit, kind: "outfit", title: "대화 장면", url: "https://example.test/outfit.jpg" },
-        { id: "purchased-" + illustration, jobId: illustration, kind: "illustration", title: "이야기 삽화", url: "https://example.test/illustration.jpg" },
-      ] } })
-    : route.fulfill({ json: { listings: [result], owned: [listing] } }));
+  const original = "https://example.test/image.jpg";
+  const images = [
+    { id: "purchased-" + outfit, jobId: outfit, kind: "outfit", title: "대화 장면", url: "https://example.test/outfit.jpg" },
+    { id: "purchased-" + illustration, jobId: illustration, kind: "illustration", title: "이야기 삽화", url: "https://example.test/illustration.jpg" },
+  ];
+  let registeredId: string | undefined;
+  await page.route("**/api/account", route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({ json: { userId, profile: { display_name: "테스트" }, wallet: { transferable: registeredId ? 970 : 1000, bonus: 5, free_chats: 5 }, documents: registeredId ? [
+      { id: registeredId, title: "희진", kind: "studio", character_name: "희진", listing_id: listing },
+    ] : [] } });
+  });
+  await page.route("**/api/account?previews=1", route => route.fulfill({ json: { images: registeredId ? { [listing]: original } : {} } }));
+  await page.route("**/api/account?document=*", route => {
+    expect(new URL(route.request().url()).searchParams.get("document")).toBe(registeredId);
+    const payload = snapshotSchema.parse({ ...snapshot, id: registeredId,
+      art: { ...snapshot.art, jobId: undefined, listingId: listing, renderStyle: "storybook-gouache" },
+      chat: sessions.chat, story: sessions.story, gallery: images });
+    return route.fulfill({ json: { id: registeredId, title: "희진", payload, media: { original, gallery: Object.fromEntries(images.map(image => [image.jobId, image.url])) } } });
+  });
+  await page.route("**/api/store**", route => {
+    if (route.request().method() === "POST") {
+      const { id, action, listingId } = route.request().postDataJSON();
+      expect({ action, listingId }).toEqual({ action: "buy", listingId: listing });
+      registeredId = id;
+      return route.fulfill({ json: { id } });
+    }
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("saleDocument")) return route.fulfill({ json: { sale: null } });
+    if (params.has("gallery")) return route.fulfill({ json: { images: [...images, { id: "purchased-" + later, jobId: later, kind: "outfit", title: "추가 장면", url: "https://example.test/later.jpg" }] } });
+    return route.fulfill({ json: { listings: [result], owned: registeredId ? [listing] : [] } });
+  });
   await page.goto("/ideal/bookshop");
   await page.locator(".bookshop-character-grid").getByRole("button",{name:"희진",exact:true}).click();
-  const saved = page.waitForRequest(request => request.url().endsWith("/api/account") && request.method() === "POST" && request.postDataJSON().action === "save");
-  await page.getByRole("button", { name: "내 캐릭터로 사용" }).click();
-  await expect(page).toHaveURL(/\/ideal\/new$/);
-  expect((await saved).postDataJSON().payload.art.renderStyle).toBe("storybook-gouache");
-  await page.getByRole("button", { name: "대화하기", exact: true }).click();
+  await page.getByRole("button", { name: "30하트 구매", exact: true }).click();
+  await page.getByRole("button", { name: "구매하기", exact: true }).click();
+  await expect(page.getByRole("link", { name: "캐릭터 보기" })).toBeVisible();
+  await page.getByRole("button", { name: "캐릭터 상세 닫기" }).click();
+  await page.getByRole("navigation", { name: "하단 메뉴" }).getByRole("link", { name: "캐릭터", exact: true }).click();
+  const registered = page.locator(`.native-character-card[href="/ideal/characters/${registeredId}"]`);
+  await expect(registered.getByRole("heading", { name: "희진" })).toBeVisible();
+  await expect(registered.getByRole("img", { name: "희진" })).toBeVisible();
+  await registered.click();
+  await page.getByRole("button", { name: /희진와의 대화/ }).click();
   await page.getByRole("link", { name: "장면 갤러리" }).click();
-  await expect(page.locator(".gallery-image-trigger")).toHaveCount(3);
+  await expect(page.locator(".gallery-image-trigger")).toHaveCount(4);
+  await expect(page.getByRole("button", { name: "이미지 보기: 추가 장면" })).toBeVisible();
   const image = page.getByRole("button", { name: "이미지 보기: 대화 장면" });
   await expect(image.getByRole("img")).toBeVisible();
   await image.click();
@@ -1629,15 +1693,16 @@ test("each character has an unread greeting marker; only opening its visible cha
  await page.goto("/ideal/characters");
  const footer=page.getByRole("navigation",{name:"하단 메뉴"});
  await expect(footer.locator(".checkin-footer-dot")).toBeVisible();
- await expect(page.locator(".native-character-card .checkin-arrival-badge")).toHaveCount(2);
- await page.getByRole("link",{name:/희진.*안부 도착/}).click();
- await expect(page.locator(".character-detail .checkin-arrival-badge")).toBeVisible();expect(reads).toBe(0);
+ await expect(page.locator(".native-character-card .checkin-dot")).toHaveCount(2);
+ await page.getByRole("link",{name:/희진.*읽지 않은 안부/}).click();
+ await expect(page.locator(".character-detail .checkin-dot")).toBeVisible();expect(reads).toBe(0);
+ await expect(page.locator(".native-session-list .checkin-dot")).toBeVisible();
  await page.getByRole("tabpanel",{name:"대화 목록"}).getByRole("button").click();
  await expect(page.getByRole("log").getByText("뭐해?",{exact:true})).toBeVisible();await expect.poll(()=>reads).toBe(1);
  await footer.getByRole("link",{name:"캐릭터",exact:true}).click();
- await expect(page.locator(".native-character-card .checkin-arrival-badge")).toHaveCount(1);
- await expect(page.getByRole("link",{name:/수아.*안부 도착/})).toBeVisible();await expect(footer.locator(".checkin-footer-dot")).toBeVisible();
- await page.reload();await expect(page.locator(".native-character-card .checkin-arrival-badge")).toHaveCount(1);
+ await expect(page.locator(".native-character-card .checkin-dot")).toHaveCount(1);
+ await expect(page.getByRole("link",{name:/수아.*읽지 않은 안부/})).toBeVisible();await expect(footer.locator(".checkin-footer-dot")).toBeVisible();
+ await page.reload();await expect(page.locator(".native-character-card .checkin-dot")).toHaveCount(1);
  delete unread[otherId];await page.evaluate(()=>window.dispatchEvent(new Event("maite-checkins-refresh")));
  await expect(footer.locator(".checkin-footer-dot")).toHaveCount(0);
 });

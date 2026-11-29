@@ -73,14 +73,15 @@ export async function listingImagePaths(db: SupabaseClient, listing: Listing) {
   const captured = sourceSchema.shape.gallery.safeParse(listing.content?.gallery ?? []);
   const capturedImages = captured.success ? captured.data : [];
   const versioned = listing.content?.galleryVersion === 2 && captured.success;
-  const publishedAt = !versioned && listing.created_at ? new Date(listing.created_at) : undefined;
-  if (!versioned && (!publishedAt || !Number.isFinite(publishedAt.getTime()))) return [];
+  const sharesNewImages = listing.kind === "character";
+  const cutoff = !versioned && !sharesNewImages ? listing.created_at : undefined;
+  if (!versioned && !sharesNewImages && (!cutoff || !Number.isFinite(Date.parse(cutoff)))) return [];
   let gallery = listingGallery(listing, capturedImages, new Set(capturedImages.flatMap(item => {
     const parsed = imageSchema.safeParse(item);
     return versioned && parsed.success ? [parsed.data.jobId] : [];
   })));
-  // Resolve older listings from their original artwork, including soft-deleted sources.
-  if (!versioned) {
+  // Character buyers can see new work on the original character. Legacy novels still use the sale cutoff.
+  if (sharesNewImages || !versioned) {
     const chapter = chapterSchema.safeParse(listing.content);
     const sourceId = z.uuid().safeParse(chapter.success ? chapter.data.novel.id : listing.content?.sourceDocumentId);
     const originalJob = z.uuid().safeParse(listing.content?.imageJobId);
@@ -88,6 +89,8 @@ export async function listingImagePaths(db: SupabaseClient, listing: Listing) {
       let query = db.from("documents").select("id,source:payload->>id,gallery:payload->gallery").eq("user_id", listing.seller_id);
       query = sourceId.success ? query.eq("id", sourceId.data).in("kind", chapter.success ? ["chapter", "studio"] : ["character", "studio"])
         : query.eq("payload->art->>jobId", originalJob.data!).in("kind", ["character", "studio"]).limit(1);
+      if (sharesNewImages && sourceId.success && originalJob.success)
+        query = query.eq("payload->art->>jobId", originalJob.data);
       const result = await query.maybeSingle();
       if (result.error) throw new AccountError("판매 이미지 정보를 확인하지 못했습니다.", 503);
       const saved = sourceSchema.safeParse({ id: result.data?.source ?? undefined, gallery: result.data?.gallery ?? [] });
@@ -101,9 +104,8 @@ export async function listingImagePaths(db: SupabaseClient, listing: Listing) {
   if (!gallery.length) return [];
   let query = db.from("generation_jobs").select("id,kind,storage_path")
     .eq("user_id", listing.seller_id).eq("status", "completed").in("id", gallery.map(image => image.jobId));
-  if (publishedAt) {
+  if (cutoff) {
     // Retain PostgreSQL timestamp precision when a job finishes just after publication.
-    const cutoff = listing.created_at!;
     query = query.or(`completed_at.lte.${cutoff},and(completed_at.is.null,created_at.lte.${cutoff})`);
   }
   const result = await query;

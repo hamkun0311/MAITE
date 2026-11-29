@@ -149,6 +149,7 @@ export default function useCharacterGallery(reference?: Reference) {
       attempt.remember(response);
       if (!response.ok) {
         const data = await response.json().catch(() => null);
+        if (response.status === 422) window.dispatchEvent(new Event("maite-account-refresh"));
         throw new Error(data?.error || "이미지를 생성하지 못했습니다. 다시 시도해주세요.");
       }
       if (!response.headers.get("content-type")?.startsWith("image/jpeg")) throw new Error("이미지 응답 형식이 올바르지 않습니다.");

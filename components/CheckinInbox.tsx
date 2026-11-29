@@ -6,6 +6,9 @@ import {useAccount} from "./AccountProvider";
 const EMPTY:Record<string,number>={};
 const Context=createContext<Record<string,number>>(EMPTY);
 export const useCheckinInbox=()=>useContext(Context);
+export function CheckinDot({ footer = false }: { footer?: boolean }) {
+ return <span className={footer ? "checkin-dot checkin-footer-dot" : "checkin-dot"} role="img" aria-label="읽지 않은 안부"/>;
+}
 export default function CheckinInbox({children}:{children:ReactNode}){
  const {user}=useAccount();
  const [state,setState]=useState<{owner:string;unread:Record<string,number>}>();

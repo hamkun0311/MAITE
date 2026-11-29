@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { HEART_COST } from "../lib/account/policy.ts";
+import { snapshotSchema } from "../lib/platform/snapshot.ts";
 const A="11111111-1111-4111-8111-111111111111",B="22222222-2222-4222-8222-222222222222";
 const migration=()=>readFile(new URL("../supabase/migrations/202611180001_deferred_billing_and_character_delete.sql",import.meta.url),"utf8");
 async function setup(upgrade=true) {
@@ -18,6 +19,121 @@ async function setup(upgrade=true) {
 const wallet=async(db:PGlite,id=A)=>(await db.query<{transferable:number;bonus:number;free_chats:number}>("select transferable,bonus,free_chats from wallets where user_id=$1",[id])).rows[0];
 const reserve=(db:PGlite,id:string,kind="character")=>db.query("select reserve_generation_v2($1,$2,$3,'same-input')",[A,id,kind]);
 const success=(db:PGlite,id:string)=>db.query("select finish_generation($1,$2,'{\"headers\":{}}'::jsonb,$3,true)",[A,id,`${A}/${id}.jpg`]);
+
+test("purchased characters are saved atomically and earlier purchases are registered without replacing imports", async () => {
+ const db = await setup();
+ try {
+  await db.exec(await readFile(new URL("../supabase/migrations/202611260001_remove_store_buyer_fees.sql", import.meta.url), "utf8"));
+  await db.exec(await readFile(new URL("../supabase/migrations/202611260003_heart_settlements.sql", import.meta.url), "utf8"));
+  await db.query("update wallets set transferable=250 where user_id=$1", [A]);
+  const profile = { name: "희진", age: 25, personality: "차분함", concept: "서점의 친구" };
+  const makeListing = async (kind = "character") => {
+   const id = randomUUID();
+   await db.query("insert into store_listings(id,seller_id,kind,title,description,content,storage_path) values($1,$2,$3,'희진','',$4,$5)",
+    [id, B, kind, JSON.stringify({ profile, renderStyle: "storybook-gouache", description: "조용한 서점" }), `${B}/${id}.jpg`]);
+   return id;
+  };
+  const buy = (listing: string, id = randomUUID()) => db.query("select buy_store_listing($1,$2,$3)", [A,id,listing]);
+  const legacyImported = await makeListing(), legacy = await makeListing();
+  const oldDocument = randomUUID();
+  await buy(legacyImported);
+  await buy(legacy);
+  await db.query("insert into documents(id,user_id,title,kind,payload,deleted_at) values($1,$2,'기존 캐릭터','studio',$3,now())",
+   [oldDocument, A, JSON.stringify({ art: { listingId: legacyImported }, chat: { archive: ["기존 대화"] } })]);
+  await db.exec(await readFile(new URL("../supabase/migrations/202611290003_purchased_characters_and_heart_history.sql", import.meta.url), "utf8"));
+  const fresh = await makeListing(), chapter = await makeListing("chapter"), orderId = randomUUID();
+  await buy(fresh, orderId);
+  await buy(fresh);
+  await buy(chapter);
+  const docs = (await db.query<{ id:string; payload:unknown; deleted_at:Date|null }>("select id,payload,deleted_at from documents where user_id=$1", [A])).rows;
+  assert.equal(docs.length, 3);
+  assert.ok(docs.find(doc => doc.id === oldDocument)?.deleted_at);
+  const registered = docs.filter(doc => !doc.deleted_at).map(doc => snapshotSchema.parse(doc.payload));
+  assert.deepEqual(new Set(registered.map(doc => doc.art.listingId)), new Set([legacy, fresh]));
+  const purchased = registered.find(doc => doc.id === orderId)!;
+  assert.equal(purchased.art.renderStyle, "storybook-gouache");
+  assert.equal(purchased.art.jobId, undefined);
+  assert.deepEqual(purchased.chat.committed, []);
+  assert.equal((await db.query<{ count: number }>("select count(*)::int as count from heart_ledger where user_id=$1 and reason='store_purchase'", [A])).rows[0]?.count, 4);
+  const collision = await makeListing();
+  const balance = await wallet(db);
+  await assert.rejects(buy(collision, oldDocument), /duplicate key/);
+  assert.equal((await db.query("select id from store_orders where listing_id=$1", [collision])).rows.length, 0);
+  assert.deepEqual(await wallet(db), balance);
+ } finally { await db.close(); }
+});
+
+test("each five paid character policy rejections consume one held charge without exposing the count", async () => {
+ const db = await setup();
+ try {
+  await db.exec(await readFile(new URL("../supabase/migrations/202611290001_character_policy_penalties.sql", import.meta.url), "utf8"));
+  await db.query("update wallets set bonus=80,transferable=120 where user_id=$1", [A]);
+  const reject = (id: string, owner = A) => db.query("select finish_character_policy_rejection($1,$2,'{}'::jsonb)", [owner,id]);
+  const id = randomUUID();
+  await reserve(db,id);
+  await db.query("select finish_generation($1,$2,null,null,false)",[A,id]);
+  await reject(id);
+  const other = randomUUID();
+  await reserve(db,other,"outfit");
+  await assert.rejects(reject(other), /invalid_job/);
+  await db.query("select finish_generation($1,$2,null,null,false)",[A,other]);
+
+  for(let strike = 1; strike <= 10; strike++){
+   const job = randomUUID();
+   await reserve(db,job);
+   await reject(job);
+   await reject(job);
+   if(strike === 4 || strike === 5 || strike === 10){
+    const expected = strike === 4 ? [80,120] : strike === 5 ? [30,120] : [0,100];
+    const balance = await wallet(db);
+    assert.deepEqual([balance.bonus,balance.transferable], expected);
+   }
+  }
+  assert.deepEqual((await db.query("select bonus,transferable from heart_ledger where reason='character_policy_penalty' order by id")).rows,
+   [{bonus:-50,transferable:0},{bonus:-30,transferable:-20}]);
+  assert.equal((await wallet(db,B)).transferable,100);
+  await db.exec("set role authenticated");
+  await assert.rejects(db.query("select strike_count from character_policy_strikes"), /permission denied/);
+  await assert.rejects(reject(id), /permission denied/);
+ } finally { await db.close(); }
+});
+
+test("image types share persisted strikes and recover any unpaid balance without spending other job holds", async () => {
+ const db = await setup();
+ try {
+  for (const file of ["202611290001_character_policy_penalties.sql","202611290002_image_policy_penalties.sql"]) {
+   await db.exec(await readFile(new URL(`../supabase/migrations/${file}`,import.meta.url),"utf8"));
+   if (file.startsWith("202611290001")) {
+    const legacy = randomUUID();
+    await reserve(db,legacy);
+    await db.query("select finish_character_policy_rejection($1,$2,'{}'::jsonb)",[A,legacy]);
+   }
+  }
+  const reject = async (kind:string) => {
+   const id = randomUUID();
+   await reserve(db,id,kind);
+   await db.query("select finish_image_policy_rejection($1,$2,'{}'::jsonb)",[A,id]);
+   await db.query("select finish_image_policy_rejection($1,$2,'{}'::jsonb)",[A,id]);
+  };
+  await db.query("update wallets set bonus=10,transferable=41 where user_id=$1",[A]);
+  await reject("character");
+  await reject("illustration");
+  await reject("outfit");
+  assert.deepEqual(await wallet(db),{bonus:10,transferable:41,free_chats:5});
+  await db.query("update wallets set free_chats=0 where user_id=$1",[A]);
+  const other = randomUUID();
+  await reserve(db,other,"chat");
+  await reject("outfit");
+  assert.deepEqual(await wallet(db),{bonus:2,transferable:0,free_chats:0});
+  await db.query("select finish_generation($1,$2,null,null,false)",[A,other]);
+  await db.query("update wallets set transferable=transferable+3 where user_id=$1",[A]);
+  assert.deepEqual(await wallet(db),{bonus:1,transferable:3,free_chats:0});
+  assert.equal((await db.query<{charged:number}>("select sum(-(bonus+transferable))::int as charged from heart_ledger where reason='image_policy_penalty'")).rows[0].charged,50);
+  assert.equal((await wallet(db,B)).transferable,100);
+  await db.exec("set role authenticated");
+  await assert.rejects(db.query("select strike_count,pending_hearts from image_policy_strikes"),/permission denied/);
+ } finally { await db.close(); }
+});
 
 test("mixed hearts pay for stories and store purchases while only transferable hearts can be settled", async () => {
  const db = await setup();

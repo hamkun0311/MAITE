@@ -120,6 +120,14 @@ body:has(.character-app), body:has(.native-standalone), body:has(.login-screen) 
 .character-app .character-profile ::placeholder { color:#b1acbd; }
 .character-app .character-profile :is(input,select,textarea):focus { border-color:#ac95ed; box-shadow:0 0 0 3px #795bee0a; }
 .character-app .character-profile small { color:#a092b0; font-size:11px; }
+.character-app .character-style-picker { display:grid; gap:8px; color:#686174; font-size:12px; font-weight:650; }
+.character-style-options { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+.character-app .character-profile .character-style-option { position:relative; gap:5px; align-items:center; text-align:center; padding:3px 3px 5px; border:2px solid #ebe5f3; border-radius:10px; background:#fff; cursor:pointer; }
+.character-app .character-profile .character-style-option input { position:absolute; width:1px; height:1px; min-height:0; padding:0; opacity:0; }
+.character-style-option img { width:100%; aspect-ratio:3/4; border-radius:5px; object-fit:cover; object-position:center 30%; }
+.character-app .character-profile .character-style-option:has(input:checked) { border-color:#795bee; background:#f1ebff; color:#6347c4; }
+.character-app .character-profile .character-style-option:has(input:focus-visible) { outline:2px solid #795bee; outline-offset:2px; }
+.character-app .character-profile .character-style-option:has(input:disabled) { cursor:default; }
 .character-app .composer-area { padding:22px 0 0; background:transparent; border:0; }
 .character-app .character-generation-actions button[type=submit], .native-primary { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:50px; padding:13px; border:0; border-radius:14px; background:#795bee; color:#fff; font-size:15px; font-weight:700; box-shadow:0 7px 18px #795bee18; }
 .character-app .composer-area>p { color:#aaa1b8; text-align:center; font-size:11px; margin-top:12px; }
@@ -231,6 +239,14 @@ body:has(.character-app), body:has(.native-standalone), body:has(.login-screen) 
 .character-app .account-page .native-account-primary { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; min-height:40px; padding:11px; margin:0; background:#795bee; color:#fff; border:0; border-radius:12px; text-decoration:none; font-size:13px; }
 .character-app .account-page .native-wallet .native-account-primary { margin-top:18px; }
 .support-page .native-back { display:inline-flex; align-items:center; gap:4px; }
+.heart-history-page .native-back { display:inline-flex; align-items:center; gap:4px; }
+.heart-history-list { list-style:none; padding:0; margin:0; }
+.heart-history-list li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; }
+.heart-history-list li + li { border-top:1px solid #ece7f4; }
+.heart-history-list time { display:block; margin-top:4px; font-size:12px; color:#766782; }
+.heart-history-amounts { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; font-variant-numeric:tabular-nums; }
+.heart-history-amounts span { display:inline-flex; align-items:center; gap:3px; color:#c74764; font-weight:700; }
+.heart-history-amounts .blue-heart { color:#326fc5; }
 .support-form { display:grid; gap:12px; }
 .support-form h2, .support-inquiry h3 { margin:0; color:#514164; }
 .support-form label { display:grid; gap:6px; color:#63516e; font-size:13px; }
@@ -366,17 +382,18 @@ body:has(.character-app), body:has(.native-standalone), body:has(.login-screen) 
 .character-app .sale-cover-options button { display:grid; place-items:center; aspect-ratio:1; min-width:0; min-height:0; padding:0; overflow:hidden; border:2px solid transparent; border-radius:8px; background:#f1ecfa; color:#8468a8; }
 .character-app .sale-cover-options button[aria-pressed="true"] { border-color:#795bee; }
 .store-byline { display:block; color:#745e86; font-size:12px; }
-.character-app .store-sale-switch { display:inline-flex; align-items:center; gap:5px; }
+.character-app .account-page .store-sale-switch { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:36px; padding:7px 10px; border:1px solid #e7e0f0; border-radius:12px; background:#f7f4fb; color:#625476; font-size:12px; font-weight:700; white-space:nowrap; }
+.character-app .account-page .store-sale-switch[aria-checked="true"] { background:#f1ebff; border-color:#ded4f7; color:#6347c4; }
 .store-sale-track { position:relative; width:26px; height:15px; border-radius:10px; background:#a699bb; }
 .store-sale-track::after { position:absolute; top:2px; left:2px; width:11px; height:11px; border-radius:50%; background:#fff; content:""; }
 .store-sale-switch[aria-checked="true"] .store-sale-track { background:#795bee; }
 .store-sale-switch[aria-checked="true"] .store-sale-track::after { transform:translateX(11px); }
 /* Character greetings share one unread state across the list and footer. */
 .character-app .footer-character-icon { position:relative; display:inline-flex; }
-.character-app .checkin-footer-dot { position:absolute; right:-4px; top:-2px; width:8px; height:8px; border-radius:50%; background:#f0648c; box-shadow:0 0 0 2px #fff; }
+.character-app .checkin-dot { display:inline-block; flex:none; width:8px; height:8px; vertical-align:middle; border-radius:50%; background:#e54959; }
+.character-app .checkin-footer-dot { position:absolute; right:-4px; top:-2px; box-shadow:0 0 0 2px #fff; }
 .character-app .character-name-row { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
 .character-app .character-name-row h3,.character-app .character-name-row h2 { margin-bottom:0; }
-.character-app .checkin-arrival-badge { display:inline-flex; flex:none; border-radius:999px; padding:3px 7px; background:#fff0f5; color:#c8406b; font-size:10px; font-weight:700; line-height:1.4; white-space:nowrap; }
 .image-framing-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; min-width:0; padding:12px; margin:12px 0; border:1px solid #e7def5; border-radius:14px; background:rgba(255,255,255,.72); }
 .image-framing-fields legend { padding:0 6px; color:#795bee; font-size:12px; font-weight:700; }
 .image-framing-fields label { display:flex; flex-direction:column; gap:6px; min-width:0; color:#655475; font-size:12px; }

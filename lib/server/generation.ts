@@ -27,7 +27,7 @@ function completeOutput(kind: GenerationKind, events: object[]) {
 }
 export { preflight };
 // A successful completion is persisted BEFORE its done event/JPEG reaches the client.
-export function withGeneration(handler: (request: Request, draftStore?: StoryDraftStore, owner?: string) => Promise<Response>, image = false) {
+export function withGeneration(handler: (request: Request, draftStore?: StoryDraftStore, owner?: string, onPolicyRejection?: () => void) => Promise<Response>, image = false) {
   return async (request: Request): Promise<Response> => {
     const cors = corsHeaders(request);
     const jsonError = (message: string, status: number) => Response.json({ error: message }, { status, headers: cors });
@@ -152,13 +152,22 @@ export function withGeneration(handler: (request: Request, draftStore?: StoryDra
       owned = true;
       settle = (result, path, success = true) => rpc("finish_generation", { p_user: user.id, p_id: id,
         p_result: imageJob && success ? { ...(result as object), imageCheckpoint: imageJob.marker } : result, p_storage: path ?? null, p_success: success });
+      let policyRejected = false;
       const response = priorImage?.bytes
         ? new Response(new Uint8Array(Buffer.from(priorImage.bytes, "base64")), { headers: { ...priorImage.headers, "Content-Type": "image/jpeg" } })
-        : await handler(forwarded, draft?.store, image ? user.id : undefined);
+        : await handler(forwarded, draft?.store, image ? user.id : undefined, image ? () => { policyRejected = true; } : undefined);
       imageRetry = response.headers.get("X-Image-Retry");
       try { imageUsage = JSON.parse(response.headers.get("X-Token-Usage") ?? "[]"); } catch { /* Optional provider metrics. */ }
       Object.entries(headers).forEach(([k, v]) => { if (k !== "Cache-Control" || !response.headers.has(k)) response.headers.set(k, v); });
-      if (!response.ok) { await settle({ usage: imageUsage }, undefined, false); await draft?.release(); return response; }
+      if (!response.ok) {
+        if (policyRejected && response.status === 422) {
+          await rpc("finish_image_policy_rejection", { p_user: user.id, p_id: id, p_result: { usage: imageUsage } });
+        } else {
+          await settle({ usage: imageUsage }, undefined, false);
+        }
+        await draft?.release();
+        return response;
+      }
       if (image) {
         const blob = await response.blob(); const path = `${user.id}/${id}.jpg`;
         if (request.signal.aborted && !imageDraft) throw new AccountError("생성을 취소했습니다.", 499);
