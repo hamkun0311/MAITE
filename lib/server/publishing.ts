@@ -4,6 +4,7 @@ import { AccountError } from "./account.ts";
 import { snapshotSchema, type StudioSnapshot } from "../platform/snapshot.ts";
 import { novelChapters, novelComplete } from "../account/library.ts";
 import { storyStateSchema } from "../novel/state.ts";
+import { readerMentionsSchema } from "../novel/reader-name.ts";
 
 export function isPublishedNovel(value: unknown) {
   return z.object({ id: z.uuid(), title: z.string().trim().min(1).max(100), chapters: z.number().int().min(1).max(100000) }).safeParse(value).success;
@@ -19,7 +20,8 @@ export function novelListings(options: { payload: unknown; result: unknown; owne
   const stored = z.object({ events: z.array(z.unknown()) }).parse(options.result);
   const chapters = novelChapters(snapshot);
   const chapterEvent = stored.events.find(event => !!event && typeof event === "object" && "type" in event && event.type === "chapter");
-  const event = z.object({ type: z.literal("chapter"), text: z.string(), state: storyStateSchema }).safeParse(chapterEvent);
+  const event = z.object({ type: z.literal("chapter"), text: z.string(), state: storyStateSchema,
+    readerNickname: z.string().min(1).max(80).nullable().optional(), readerMentions: readerMentionsSchema.optional() }).safeParse(chapterEvent);
   if (!event.success || !chapters.length || chapters.length !== snapshot.story.storyState?.chapter ||
       snapshot.story.storyState.previousProse !== chapters.at(-1)?.text ||
       event.data.state.nextChapterGoal !== snapshot.story.storyState.nextChapterGoal ||
@@ -29,10 +31,15 @@ export function novelListings(options: { payload: unknown; result: unknown; owne
     throw new AccountError("서버에서 생성이 확인된 회차만 판매할 수 있습니다. 최신 회차를 저장한 뒤 다시 시도해주세요.", 409);
   }
   // Publish public prose only. Private conversations, plans and memory never leave the library.
-  return chapters.map(chapter => ({ id: listingId(options.owner, options.documentId, chapter.chapter), seller_id: options.owner,
-    kind: "chapter", title: `${options.title} #${chapter.chapter}`, description: options.description, storage_path: null,
-    content: { kind: "chapter", text: chapter.text, chapter: chapter.chapter, ...(chapter.readerNickname !== undefined ? { readerNickname: chapter.readerNickname } : {}),
-      novel: { id: options.documentId, title: options.title, chapters: chapters.length, complete: novelComplete(snapshot) } } }));
+  return chapters.map(chapter => {
+    const reader = chapter === chapters.at(-1) && event.data.readerNickname !== undefined ? event.data : chapter;
+    return { id: listingId(options.owner, options.documentId, chapter.chapter), seller_id: options.owner,
+      kind: "chapter", title: `${options.title} #${chapter.chapter}`, description: options.description, storage_path: null,
+      content: { kind: "chapter", text: chapter.text, chapter: chapter.chapter,
+        ...(reader.readerNickname !== undefined ? { readerNickname: reader.readerNickname } : {}),
+        ...(reader.readerNickname && reader.readerMentions ? { readerMentions: reader.readerMentions } : {}),
+        novel: { id: options.documentId, title: options.title, chapters: chapters.length, complete: novelComplete(snapshot) } } };
+  });
 }
 export function unpublishedNovelRows<T extends {id:string;content:Record<string,unknown>}>(rows:T[],existing:{id:string;content:Record<string,unknown>}[]) {
   const published=new Map(existing.map(row=>[row.id,row]));

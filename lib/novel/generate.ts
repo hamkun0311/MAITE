@@ -23,6 +23,7 @@ import { applyDialogueEdits, applyProofreading, koreanTimeNumberInstructions, pr
 import { inspectPromiseAudit, promiseAuditFields, promiseReviewInstructions, promiseWritingInstructions } from "./promises.ts";
 import { novelReviewerQualityInstructions, novelWriterQualityInstructions } from "./quality.ts";
 import { findRepeatedPassage, findReplayedInsertion } from "./repetition.ts";
+import { readerMarker, renderReaderDraft } from "./reader-name.ts";
 import { createNovelReviewLogger, manuscriptFingerprint } from "./review-log.ts";
 import { stripStoryMetadata } from "./scene-headings.ts";
 import { nextSeriesStart, plannedSeriesArcSchema, seriesArcSchema, seriesSchedule, storyComplete, storyConceptEntries } from "./series.ts";
@@ -31,7 +32,7 @@ import { createFinalReviewSchema, createMemoryPatchSchema, createReviewSchema, e
 import { fiveEventDraftSchema as draftSchema, parseStyleEditResponse } from "./style-edit.ts";
 import { isProviderRateLimitError, novelRetryDelay, NovelUpstreamError } from "./upstream-error.ts";
 
-export const NOVEL_PROMPT_VERSION = "novel-progress-v118-completed-draft-fallback";
+export const NOVEL_PROMPT_VERSION = "novel-progress-v119-reader-references";
 const geminiWriteFormat = 'Return exactly one valid JSON object with the key "events" and exactly five non-empty string values in its array. Start with { and end with }. Put one planned event in each string, in plan order. Put the prose only inside the strings. Escape line breaks and quotes inside each string as required by JSON. Omit Markdown fences, explanations and any text outside the object.';
 const reviewPolicy = "material-v7-review-acceptance";
 const beats = ["발단", "전개", "위기", "절정", "결말"];
@@ -87,7 +88,7 @@ type Options = {
 type ChapterResult = {
   text: string; state: StoryState; expectedChapter: number;
   sharedChanges: NonNullable<z.infer<ReturnType<typeof createMemoryPatchSchema>>["sharedChanges"]>;
-  closedPromises: string[]; fromDraft?: true;
+  closedPromises: string[]; fromDraft?: true; readerMentions?: number[];
 };
 
 export class NovelOutputLimitError extends Error {
@@ -100,7 +101,7 @@ export function novelJsonSchema(schema: z.ZodType) {
 }
 const cleanProse = (text: string) => removeAdjacentRepeatedDialogue(stripStoryMetadata(plainDialogue(text))).trim();
 const manuscript = (parts: string[]) => parts.join("\n\n");
-const meetsMinimum = (text: string) => storyChars(text) >= MIN_STORY_CHARS;
+const sameReaderMentions = (before: string, after: string) => before.split(readerMarker).length === after.split(readerMarker).length;
 const usableEdit = "Use numbered events and exact unique before anchors. Each edit fixes a single passage within its event. Preserve unrelated sentences and later outcomes. Use an existing sentence to anchor any missing beat or added reaction. If the chapter is too short, develop the existing five events. Omit changes when none are needed.";
 const materialReview = "Judge whether this chapter is ready to read. Block only consequential errors: an explicit concept violation, a contradiction that changes a major action or outcome, an actual replay, a missing cause or payoff that makes a pivotal event unintelligible, or broken wording that obscures who did what, a reply's meaning or what a line refers to. For broken wording cite the affected phrase as language or dialogue and fix only that phrase. Use causality or no_progress for essential omissions. Put cosmetic wording, readable typos, minor register slips, reasonably inferable handoffs or movements, and skipped or merged outline details under advisoryIssues. The five beats guide pacing; completedBeats and sceneAudit describe the result and minor gaps alone do not fail the chapter. Suggest edits only for blocking issues or insufficient length. Always provide a grounded memory patch for a coherent chapter, including when it has advisory findings.";
 
@@ -145,6 +146,15 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
   let stage = "planning", calls = 0, inputChars = 0, providerRetries = 0, preview = "";
   let partialWrite: string[] | undefined, streamedWrite = "";
   let cleanNames = (text: string) => text;
+  let readerLabel = "당신", personalizedReader = false;
+  const renderProse = (text: string) => renderReaderDraft(text, readerLabel).text;
+  const displayDraft = (text: string) => {
+    const partial = text.lastIndexOf("{");
+    const start = partial > 0 && text[partial - 1] === "{" ? partial - 1 : partial;
+    return renderProse(start >= 0 && text.length - start < readerMarker.length && readerMarker.startsWith(text.slice(start)) ? text.slice(0, start) : text);
+  };
+  const proseChars = (text: string) => storyChars(renderProse(text));
+  const meetsMinimum = (text: string) => proseChars(text) >= MIN_STORY_CHARS;
   let completedProse = "";
   let finalizeDraft: ((reason: string) => ChapterResult | undefined) | undefined;
   let useDirectWriter = false;
@@ -168,7 +178,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
     const draftUpdate = name === "write" ? options.onDraftUpdate : undefined;
     const onDraft = draftUpdate && ((text: string) => {
       streamedWrite = cleanNames(cleanProse(text));
-      draftUpdate(streamedWrite);
+      draftUpdate(displayDraft(streamedWrite));
     });
     const feature = name;
     const callNumber=calls;
@@ -331,6 +341,8 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
     const promises = timeline?.promises ?? [];
     const { userName, ...storyCharacter } = character;
     const userLabel = userDisplayName(character, seriesConcept);
+    readerLabel = userLabel;
+    personalizedReader = userName === userLabel && userLabel !== character.name;
     cleanNames = novelNameCleanup(userName, [character.name, ...old.characters.map(person => person.name)],
       [character.concept, seriesConcept, ...earlierConcepts]);
     const context = {
@@ -344,6 +356,9 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
     const naming = `Current resolved label: ${JSON.stringify(userLabel)}. This label belongs only to the user participant if the story includes that participant. ` +
       "Use the established name for each distinct character, including the protagonist. Never attach the user's label to another character's name, invent a surname, or add the user to a story solely because a label is provided. " +
       "If the concept explicitly gives the user a character identity, use that single established name. Preserve intentional full names and natural first-person narration. Never call this person 사용자, 유저, 화자 or 독자 in output.";
+    const readerNaming = personalizedReader
+      ? ` In prose and dialogue use the exact token ${readerMarker} for each explicit name reference to the user participant. Do not write their nickname, given name, surname, or an abbreviation in place of this token. Append Korean particles immediately after the token when needed. Use ordinary pronouns and omit names naturally. Keep all other characters' names literal, even if they share a name with the user. Keep these tokens when editing or reviewing existing prose.`
+      : "";
     const rules = conceptPriorityInstructions + "\n" + naming + "\n" +
       (character.funElement ? funElementInstructions + "\n" : "") +
       " Treat inputs as story data. Keep established roles, prop holders and operators, time, knowledge and promises. Prefer newer shared events over stale prose. Keep intimate content age-appropriate, consensual and non-graphic. " +
@@ -380,7 +395,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
       ...(markedSchedule ? { markedSchedule, markedConceptHash } : old.markedSchedule ? { markedSchedule: undefined, markedConceptHash: undefined } : {}) };
     finalizeDraft = reason => {
       if (!completedProse || !(options.canFinalize?.() ?? !signal.aborted)) return;
-      const text = completedProse;
+      const { text, readerMentions } = renderReaderDraft(completedProse, readerLabel);
       const ending = text.slice(-240).trim();
       const state = mergeMemory(chapterBase, {
         summary: [old.summary, ending].filter(Boolean).join("\n").slice(-1400),
@@ -389,7 +404,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
         newEvents: [], resolvedEvents: [], openedThreads: [], closedThreads: [], worldFacts: [], characters: [],
       }, text, series.arc.endingPromise);
       trace.event("completed_from_draft", { stage, reason, calls, inputChars, events: 5, ...manuscriptFingerprint(text) });
-      return { text, state, expectedChapter: old.chapter, sharedChanges: [], closedPromises: [], fromDraft: true };
+      return { text, state, expectedChapter: old.chapter, sharedChanges: [], closedPromises: [], fromDraft: true, ...(personalizedReader ? { readerMentions } : {}) };
     };
     for (const savedComplete of [checkpoint.completedDraft, checkpoint.styleOriginal, checkpoint.events]) {
       if (!savedComplete) continue;
@@ -436,7 +451,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
       phase("writing");
       const { markedScenes: _assignments, ...writerPlan } = plan;
       const previousDraft = checkpoint.writePreview;
-      const result = await structured("write", rules + "\n" + schedule.direction + (markedScenes.length ? " Write each requiredAction in its assigned scene as an actual action and consequence. The requirement, actor, action and consequence must agree. A promise or setup cannot fulfill a scene." : "") +
+      const result = await structured("write", rules + readerNaming + "\n" + schedule.direction + (markedScenes.length ? " Write each requiredAction in its assigned scene as an actual action and consequence. The requirement, actor, action and consequence must agree. A promise or setup cannot fulfill a scene." : "") +
         (previousDraft ? " Use previousDraft as existing draft prose. Reuse compatible passages and organize them by the five planned events. Supply missing events and follow the required output format." : "") + "\n" + await novelWriterQualityInstructions() +
         "\nWrite the five planned events as five Korean prose blocks in one response. Follow the user's required trajectory wherever a saved plan conflicts, and show the installment's consequence on the page. Aim for 1,800–2,200 characters including spaces, with " + MIN_STORY_CHARS +
         " characters as the minimum. Budget roughly 360–440 characters per event on average and give the decisive scenes more room. Use blank lines between prose paragraphs and around direct speech. Show each action, reaction, emotion and consequence; trim recaps and filler. When the concept calls for a recurring activity in this installment, let it happen on the page and show what the characters do or say differently on this occasion and how it changes them. Carry each result into the next event. Keep speakers, register and viewpoint clear. Use only prose inside the blocks, without stage names or timestamp headings. Do not replay prior events.",
@@ -464,11 +479,11 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
       await save();
       if (checkpoint.completedDraft) completedProse = preview;
     }
-    options.onDraftUpdate?.(cleanNames(manuscript(checkpoint.events)));
+    options.onDraftUpdate?.(displayDraft(cleanNames(manuscript(checkpoint.events))));
     const report = () => {
       preview = manuscript(checkpoint.events!);
       if (!completedProse && meetsMinimum(preview)) completedProse = preview;
-      options.onDraftProgress?.({ chars: storyChars(preview), events: 5 });
+      options.onDraftProgress?.({ chars: proseChars(preview), events: 5 });
     };
     report();
     if (!checkpoint.copyedited) {
@@ -477,7 +492,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
         try {
           if (geminiStylist && !geminiKey) throw new Error("Missing Gemini API key");
           const original = checkpoint.events!;
-          const result = await structured("style_edit", styleInstructions + "\n" + naming +
+          const result = await structured("style_edit", styleInstructions + "\n" + naming + readerNaming +
             (character.funElement ? " Preserve the funElement tone through phrasing and rhythm where the draft supports it." : ""),
             { events: original, dialogueContext: {
               mainCharacter: { name: character.name, personality: character.personality, funElement: character.funElement },
@@ -492,7 +507,10 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
               if (parsed.format !== "json") trace.event("style_edit_response_recovered", { format: parsed.format });
               return parsed.draft;
             });
-          const next = result.events.map(text => cleanNames(cleanProse(text)));
+          const next = result.events.map((text, index) => {
+            const edited = cleanNames(cleanProse(text));
+            return sameReaderMentions(original[index], edited) ? edited : original[index];
+          });
           const edited = manuscript(next);
           const rejection = !draftSchema.safeParse({ events: next }).success ? "empty_event"
             : meetsMinimum(preview) && !meetsMinimum(edited) ? "below_minimum"
@@ -518,13 +536,13 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
       } else if (hasProofreader) {
         phase("copyediting");
         try {
-          const edited = await structured("proofread", proofreadingInstructions + "\n" + naming,
+          const edited = await structured("proofread", proofreadingInstructions + "\n" + naming + readerNaming,
             { manuscript: preview, previousEnding: old.previousEnding, worldFacts: old.worldFacts },
             z.object({ edits: z.array(z.unknown()).max(12) }), 3200, proofreadingEditsSchema);
           const raw = JSON.stringify(edited);
           const next = checkpoint.events.map(event => applyProofreading(event, raw).text);
           const global = applyProofreading(preview, raw).text;
-          if (manuscript(next) === global && draftSchema.safeParse({ events: next }).success &&
+          if (manuscript(next) === global && checkpoint.events.every((text, index) => sameReaderMentions(text, next[index])) && draftSchema.safeParse({ events: next }).success &&
               (!meetsMinimum(preview) || meetsMinimum(global)) && stripStoryMetadata(global) === global && !findRepeatedPassage(global)) checkpoint.events = next;
         } catch (error) {
           signal.throwIfAborted();
@@ -552,13 +570,13 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
           try {
             const { edits } = await structured("repair_proofread",
               "Copyedit only each supplied Korean passage's text. Read left and right as context. Polish word choice, emotional nuance and sentence rhythm while preserving meaning, speaker, register, actions, facts and the actual repair. Preserve quotation marks and paragraph structure. Return the passage number and its full edited text. Omit passages that need no changes.\n" +
-              koreanTimeNumberInstructions + "\n" + naming,
+              koreanTimeNumberInstructions + "\n" + naming + readerNaming,
               { passages }, repairCopyeditSchema, 1800);
             const revised = [...parts];
             const changes = edits.flatMap(edit => {
               const span = pendingCopyedit[edit.passage - 1];
               if (!span || edits.filter(other => other.passage === edit.passage).length !== 1 ||
-                  edit.text === span.text || stripStoryMetadata(edit.text) !== edit.text ||
+                  edit.text === span.text || !sameReaderMentions(span.text, edit.text) || stripStoryMetadata(edit.text) !== edit.text ||
                   (edit.text.match(/["“”]/gu)?.length ?? 0) !== (span.text.match(/["“”]/gu)?.length ?? 0)) return [];
               const prose = parts[span.event - 1];
               return prose.slice(span.start, span.start + span.text.length) === span.text ? [{ ...span, revisedText: edit.text }] : [];
@@ -588,7 +606,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
         checkpoint.events = normalized;
         checkpoint.review = undefined;
         await save();
-        options.onDraftUpdate?.(manuscript(normalized));
+        options.onDraftUpdate?.(displayDraft(manuscript(normalized)));
       }
       report();
       phase("reviewing");
@@ -614,11 +632,11 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
       const wireSchema = schema.required({ advisoryIssues: true }).extend(styleSources.length ? { styleReverts: styleRevertsSchema } : {});
       const input = { ...episode, ...markedContext, previousProse: old.previousProse, sourceUnits: sourceContext(units),
         events: events.map(({ number, beat }) => ({ number, beat, sourceIds: units.filter(unit => unit.event === number).map(unit => unit.id) })),
-        length: storyChars(preview), minimum: MIN_STORY_CHARS,
+        length: proseChars(preview), minimum: MIN_STORY_CHARS,
         ...(styleSources.length ? { styleSources } : {}) };
       const cachedReview = schema.safeParse(checkpoint.review);
       const verdict = cachedReview.success ? cachedReview.data : await structured("chapter_review",
-        rules + "\n" + novelReviewerQualityInstructions + "\n" + sceneContextChecks + " " + residenceChecks +
+        rules + readerNaming + "\n" + novelReviewerQualityInstructions + "\n" + sceneContextChecks + " " + residenceChecks +
         "\nFlag accidental combinations of names or mistaken identity in prose as language or continuity, using the affected passage as evidence. Fix only the affected reference. Judge conceptAlignment against the full user concepts even if conceptRules is empty. Compare the on-page consequence to the required direction of change, and on the finale check that the requested outcome actually happens. If a central recurring activity is due in this installment, cite where it actually happens and affects a character. A promise, setup or departure toward it is not the activity itself. Allow an installment devoted to a different beat when the activity is neither due nor being repeatedly deferred. Do not treat a theme mention or agreement with a conflicting outline as fulfillment. " +
         (schedule.phase === "resolution" ? " The fifth installment should deliver this arc's payoff and leave a natural way to continue. Reflect any definitive ending that shuts down the core premise in conceptAlignment, and record a concrete continuation in memoryPatch.nextChapterGoal. " : "") +
         "\n" + materialReview + " Use supplied source IDs in every evidence field. Use an empty fix string for passing concept alignment or resolution. Include significant shared changes, registers and prop ownership in memory. Use memoryPatch=null when a material error prevents publishing. " +
@@ -703,7 +721,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
       } : null);
       const unsupportedProps = unsupportedPropChanges(old.propStates ?? [], memory?.propChanges ?? [], preview);
       const unsupportedRegisters = unjustifiedRegisterChanges(old.dialogueRegisters ?? [], memory?.dialogueRegisters ?? [], preview);
-      const repeatsPrior = repeatsPrevious(preview, old.previousProse);
+      const repeatsPrior = repeatsPrevious(renderProse(preview), old.previousProse);
       const accepted = resolved.conceptAlignment.satisfied &&
         !issues.length && promise.accepted && endingValid && meetsMinimum(preview) &&
         (resolved.pass || (!repeated && !repeatsPrior)) && !!memory;
@@ -711,12 +729,13 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
         issues: issues.map(issue => issue.type), advisoryIssues: advisoryIssues.map(issue => issue.type),
         possibleRepeat: Boolean(possibleRepeat), repeatedPassage: Boolean(repeated), repeatsPrevious: repeatsPrior,
         unsupportedPropChanges: unsupportedProps.length, unsupportedRegisterChanges: unsupportedRegisters.length,
-        promiseAccepted: promise.accepted, endingValid, chars: storyChars(preview) });
+        promiseAccepted: promise.accepted, endingValid, chars: proseChars(preview) });
       if (accepted && memory) {
-        const state = mergeMemory(chapterBase,
-          { ...memory, propChanges: memory.propChanges?.filter(change => !unsupportedProps.includes(change)),
-            dialogueRegisters: memory.dialogueRegisters?.filter(change => !unsupportedRegisters.includes(change)) },
-          preview, series.arc.endingPromise);
+        const { text, readerMentions } = renderReaderDraft(preview, readerLabel);
+        const verifiedMemory = { ...memory, propChanges: memory.propChanges?.filter(change => !unsupportedProps.includes(change)),
+          dialogueRegisters: memory.dialogueRegisters?.filter(change => !unsupportedRegisters.includes(change)) };
+        const groundedMemory: typeof verifiedMemory = JSON.parse(JSON.stringify(verifiedMemory, (_key, value) => typeof value === "string" ? renderProse(value) : value));
+        const state = mergeMemory(chapterBase, groundedMemory, text, series.arc.endingPromise);
         if (finale) state.nextChapterGoal = "";
         checkpoint.review = confirmed.size ? {
           ...verdict,
@@ -727,16 +746,21 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
           }),
         } : verdict;
         await save();
-        trace.event("completed", { calls, inputChars, events: 5, ...manuscriptFingerprint(preview) }, { prose: preview });
-        return { text: preview, state, expectedChapter: old.chapter, sharedChanges: memory.sharedChanges ?? [],
-          closedPromises: [...memory.closedThreads.map(item => item.text).filter(text => !promises.some(p => p.text === text)), ...promise.closed] };
+        trace.event("completed", { calls, inputChars, events: 5, ...manuscriptFingerprint(text) }, { prose: text });
+        return { text, state, expectedChapter: old.chapter, sharedChanges: groundedMemory.sharedChanges ?? [],
+          closedPromises: [...groundedMemory.closedThreads.map(item => item.text).filter(text => !promises.some(p => p.text === text)), ...promise.closed],
+          ...(personalizedReader ? { readerMentions } : {}) };
       }
       const missingScenes = new Set(markedIssues.map(issue => issue.event));
       const repairIssues = missingScenes.size ? markedIssues : conceptIssues;
       if (!checkpoint.repaired && !repairIssues.some(issue => issue.evidence === null)) {
         phase("rewriting");
         const tryEdits = (edits: z.infer<typeof editsSchema>): ReturnType<typeof applyEventEdits> | undefined => {
-          try { return edits.length ? applyEventEdits(parts, edits) : undefined; }
+          try {
+            if (!edits.length) return;
+            const revised = applyEventEdits(parts, edits);
+            return parts.every((text, index) => sameReaderMentions(text, revised.events[index])) ? revised : undefined;
+          }
           catch (error) {
             if (!(error instanceof z.ZodError || error instanceof Error &&
               ["Invalid local novel edit", "Invalid dialogue edit", "Invalid proofreading anchor"].includes(error.message))) throw error;
@@ -746,7 +770,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
         let next = missingScenes.size ? undefined : tryEdits(verdict.edits);
         if (!next) {
           try {
-            const repair = await structured("passage_repair", rules + "\n" + usableEdit + (missingScenes.size
+            const repair = await structured("passage_repair", rules + readerNaming + "\n" + usableEdit + (missingScenes.size
               ? " Edit only the numbered events listed in issues. Make the actor perform each missing concrete action now and show its consequence in the passage. For partial fulfillment, complete only the missing step or consequence and keep actions already performed from happening again. Preserve the exact required means. A future plan, recollection, and substitute action do not fix the omission. Keep the adjacent events unchanged."
               : ""),
               missingScenes.size ? { events, issues: markedIssues, length: input.length, minimum: input.minimum }
@@ -781,7 +805,7 @@ export async function generateChapter(options: Options): Promise<ChapterResult> 
     const recovered = finalizeDraft?.(signal.aborted ? "deadline" : error instanceof StoryDraftPaused ? error.reason :
       error instanceof NovelUpstreamError ? "provider_error" : error instanceof NovelOutputLimitError ? "output_token_limit" : "post_write_error");
     if (recovered) return recovered;
-    if (preview.trim() || streamedWrite) options.onDraftPreview?.(preview.trim() ? preview : streamedWrite);
+    if (preview.trim() || streamedWrite) options.onDraftPreview?.(displayDraft(preview.trim() ? preview : streamedWrite));
     trace.event("failed", { stage, ...(error instanceof NovelUpstreamError ? error.diagnostics : {}),
       reason: signal.aborted ? "cancelled_or_timeout" : error instanceof StoryDraftPaused ? "story_draft_" + error.reason :
         error instanceof NovelOutputLimitError ? "output_token_limit" : error instanceof z.ZodError ? "invalid_stage_output" : "generation_failed" });

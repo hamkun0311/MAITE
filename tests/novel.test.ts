@@ -20,6 +20,7 @@ import { conceptRuleViolations, markedConceptEvents, novelConceptInstructions, s
 import { parseStyleEditResponse } from "../lib/novel/style-edit.ts";
 import { streamedDraftParagraphs } from "../lib/novel/draft-stream.ts";
 import { novelNameCleanup } from "../lib/novel/naming.ts";
+import { renderMarkedReaderMentions } from "../lib/novel/reader-name.ts";
 import { novelRetryDelay, NovelUpstreamError } from "../lib/novel/upstream-error.ts";
 import {openAIImageEndpoint, openAIImageKey, openAIResponsesEndpoint, openAITextKey} from "../lib/openai-endpoint.ts";
 import { textModel } from "../lib/ai-model.ts";
@@ -105,6 +106,37 @@ const episodePlan = { goal: "서점 문을 다시 연다", conflict: "계약 조
 const eventDraft = [prose + "가나다라".repeat(64), "마바사아".repeat(122), "하헤호휴".repeat(122), "느너나네".repeat(122), "파패포프".repeat(122)];
 const acceptedReview = { ...review, completedBeats: [1, 2, 3, 4, 5], edits: [] };
 const options = () => ({ character, direction: "이야기를 이어줘", key: "fixture", signal: new AbortController().signal, phase: () => {} });
+
+test("chapter writing persists reader references, protects them during editing, and preserves other names", async t => {
+ const previous = process.env.OPENAI_NOVEL_STYLE_MODEL;
+ process.env.OPENAI_NOVEL_STYLE_MODEL = "test-stylist";
+ t.after(() => { if (previous === undefined) delete process.env.OPENAI_NOVEL_STYLE_MODEL; else process.env.OPENAI_NOVEL_STYLE_MODEL = previous; });
+ let otherName = "Manuel";
+ const events = () => [eventDraft[0], `{{reader}}가 문을 열었다. ${otherName} 씨는 문밖에서 기다렸다.\n\n${eventDraft[1]}`, ...eventDraft.slice(2)];
+ t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+  const body = JSON.parse(String(init.body));
+  const stage = body.text.format.name;
+  if (stage === "series_plan") return response({ arc: seriesArc, chapterPlan: episodePlan, conceptRules: [] }, init);
+  assert.match(body.instructions, /exact token \{\{reader\}\}/);
+  if (stage === "write") return response({ events: events() }, init);
+  if (stage === "style_edit") return response({ events: events().map(event => event.replace("{{reader}}", otherName)) }, init);
+  assert.equal(stage, "chapter_review");
+  return response({ ...acceptedReview, styleReverts: [] }, init);
+ });
+ for (const [author, buyer, original, personalized] of [
+  ["Manuel Hampton", "햄군", "Manuel Hampton가", "햄군이"],
+  ["박하늘", "Emma Reed", "박하늘이", "Emma Reed이"],
+ ]) {
+  otherName = author === "박하늘" ? "박하늘" : "Manuel";
+  const previews: string[] = [];
+  const result = await generateChapter({ ...options(), character: { ...character, userName: author }, onDraftUpdate: text => previews.push(text) });
+  assert.equal(result.state.previousProse, result.text);
+  assert.equal(result.readerMentions?.length, 1);
+  assert.ok(previews.length && previews.every(text => !text.includes("{{reader}}")));
+  assert.ok(result.text.includes(`${original} 문을 열었다. ${otherName} 씨는`));
+  assert.ok(renderMarkedReaderMentions(result.text, author, buyer, result.readerMentions).includes(`${personalized} 문을 열었다. ${otherName} 씨는`));
+ }
+});
 
 test("concept checks distinguish future requirements, uncited omissions and uncited contradictions", () => {
  const rows = [

@@ -9,7 +9,7 @@ export type AccountData = {
 };
 export function novelChapters(snapshot: StudioSnapshot) {
   return (snapshot.story.archive ?? snapshot.story.committed).filter(message => message.role === "assistant" && message.content.trim())
-    .map((message, index) => ({ chapter: index + 1, text: message.content, readerNickname: message.readerNickname }));
+    .map((message, index) => ({ chapter: index + 1, text: message.content, readerNickname: message.readerNickname, readerMentions: message.readerMentions }));
 }
 export function novelComplete(snapshot: StudioSnapshot) {
   const state = snapshot.story.storyState;

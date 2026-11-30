@@ -7,11 +7,12 @@ import { chatMemorySchema } from "../chat/memory.ts";
 import { visualSceneSchema } from "../chat/visual-scene.ts";
 import { timelineSchema } from "../chat/timeline.ts";
 import { storyStateSchema } from "../novel/state.ts";
+import { readerMentionsSchema } from "../novel/reader-name.ts";
 import { speechStyleSchema } from "../chat/speech.ts";
 import { uniqueGalleryIds } from "../characters/gallery.ts";
 const message = z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(20000), checkinId: z.uuid().optional() });
 const session = z.object({ documentId: z.uuid().optional(), lastJobId: z.uuid().optional(), committed: z.array(message).max(1000), archive: z.array(message).max(1000).optional(), input: z.string().max(2000).default(""), started: z.boolean(), storyState: storyStateSchema.optional(), storyPage: z.number().int().min(0).max(1000).optional(), speechStyle: speechStyleSchema.optional(), speechPreference: speechStyleSchema.optional(), chatMemory: chatMemorySchema.optional(), visualScene: visualSceneSchema.optional(), latestVisualChange: z.boolean().optional(), visualDetected: z.boolean().optional() });
-const storyMessage = message.extend({ content: z.string(), readerNickname: z.string().trim().min(1).max(80).nullable().optional() }).refine(value => value.role === "assistant" || value.content.length <= 20000);
+const storyMessage = message.extend({ content: z.string(), readerNickname: z.string().trim().min(1).max(80).nullable().optional(), readerMentions: readerMentionsSchema.optional() }).refine(value => value.role === "assistant" || value.content.length <= 20000);
 const storySession = session.extend({ committed: z.array(storyMessage).max(1000), archive: z.array(storyMessage).max(1000).optional() });
 export const snapshotSchema = z.object({
   version: z.literal(1), id: z.uuid(), rewindToken: z.uuid().optional(),

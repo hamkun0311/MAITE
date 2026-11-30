@@ -10,7 +10,7 @@ import { adRewardConfirmed, grantTestAdReward, testAdRewardStatus, verifyAdmob }
 import { verifyPurchase, playAccountId } from "../lib/server/play.ts";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { novelListings, unpublishedNovelRows, isPublishedNovel, listingId } from "../lib/server/publishing.ts";
-import { personalizeNovelText } from "../lib/novel/reader-name.ts";
+import { personalizeNovelText, renderMarkedReaderMentions, renderReaderDraft } from "../lib/novel/reader-name.ts";
 import { novelComplete, libraryNovels } from "../lib/account/library.ts";
 import { emptyStoryState } from "../lib/novel/state.ts";
 import { userProfileSchema } from "../lib/account/profile.ts";
@@ -307,6 +307,27 @@ test("purchased prose uses the buyer nickname and adjusts Korean particles at na
   assert.equal(personalizeNovelText("하루로", "하루", "하늘"), "하늘로");
   assert.equal(personalizeNovelText("A.B와 AxB", "A.B", "별빛"), "별빛과 AxB");
   assert.equal(personalizeNovelText(original, "햄군", "햄군"), original);
+});
+
+test("reader references survive snapshot and sale serialization for Korean and English names", () => {
+  const sessions = createStudioSessions();
+  const korean = renderReaderDraft("📖 {{reader}}가 말했다. 박하늘 선생님은 가만히 들었다. {{reader}}로 기록했다.", "박하늘");
+  const english = renderReaderDraft("{{reader}}에게 책을 건넸다. Manuel은 루나와 기다렸다. Manuel Hampton 서점도 보였다.", "Manuel Hampton");
+  const state = { ...emptyStoryState(), chapter: 2, previousProse: english.text };
+  const snapshot = snapshotSchema.parse(JSON.parse(JSON.stringify({ version: 1, id: job,
+    art: { title: "루나", summary: "", prompt: "", style: "neutral", description: "서점", profile: { name: "루나", age: 25, personality: "다정함", concept: "서점" }, width: 72, height: 128 },
+    chat: sessions.chat, story: { ...sessions.story, documentId: B, storyState: state,
+      archive: [{ role: "assistant", content: korean.text, readerNickname: "박하늘", readerMentions: korean.readerMentions },
+        { role: "assistant", content: english.text, readerNickname: "Manuel Hampton" }] }, timeline: sessions.chat.timeline.state })));
+  const result = { events: [{ type: "chapter", text: english.text, state, readerNickname: "Manuel Hampton", readerMentions: english.readerMentions }] };
+  const rows = novelListings({ payload: snapshot, result, owner: A, documentId: B, title: "서점", description: "" });
+  assert.deepEqual(rows.map(row => row.content.readerMentions), [korean.readerMentions, english.readerMentions]);
+  const [ko, en] = rows.map(row => row.content);
+  assert.equal(renderMarkedReaderMentions(ko.text, ko.readerNickname!, "이소라", ko.readerMentions), "📖 이소라가 말했다. 박하늘 선생님은 가만히 들었다. 이소라로 기록했다.");
+  assert.equal(renderMarkedReaderMentions(en.text, en.readerNickname!, "Emma Reed", en.readerMentions), "Emma Reed에게 책을 건넸다. Manuel은 루나와 기다렸다. Manuel Hampton 서점도 보였다.");
+  assert.equal(renderMarkedReaderMentions(en.text, en.readerNickname!, "햄군", en.readerMentions), "햄군에게 책을 건넸다. Manuel은 루나와 기다렸다. Manuel Hampton 서점도 보였다.");
+  assert.equal(renderMarkedReaderMentions(en.text, en.readerNickname!, "햄군", []), en.text);
+  assert.equal(renderMarkedReaderMentions(en.text, en.readerNickname!, "햄군", [1]), en.text);
 });
 
 test("novels publish every chapter atomically from a saved complete work and trusted final generation", () => {

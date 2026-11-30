@@ -7,7 +7,7 @@ import { characterProfileSchema } from "@/lib/chat/character";
 import { novelListings, unpublishedNovelRows, isPublishedNovel, listingId, parseLibrarySnapshot } from "@/lib/server/publishing";
 import { listingCoverPaths, listingPreviews, selectedListingCover } from "@/lib/server/listing-covers";
 import { userProfileSchema } from "@/lib/account/profile";
-import { personalizeNovelText } from "@/lib/novel/reader-name";
+import { personalizeNovelText, renderMarkedReaderMentions } from "@/lib/novel/reader-name";
 import { listingImagePaths, novelListingGallery, studioListingGallery } from "@/lib/server/listing-media";
 import { MAX_GALLERY_IMAGES } from "@/lib/characters/gallery";
 import { characterRenderStyle, characterStyleHeader, type CharacterRenderStyle } from "@/lib/characters/render-style";
@@ -109,7 +109,10 @@ export async function GET(request: Request) {
               typeof content.readerNickname === "string" ? content.readerNickname : legacyAuthorNickname(db, listing.data.seller_id, content.novel?.id),
               accountNickname(db, user.id, user.user_metadata?.maite_profile),
             ]);
-            return authorNickname && buyerNickname ? personalizeNovelText(content.text, authorNickname, buyerNickname) : undefined;
+            if (!authorNickname || !buyerNickname) return;
+            return content.readerMentions !== undefined
+              ? renderMarkedReaderMentions(content.text, authorNickname, buyerNickname, content.readerMentions)
+              : personalizeNovelText(content.text, authorNickname, buyerNickname);
           }).catch(() => undefined) : undefined,
       ]);
       const path = storedPath || (listing.data.kind === "chapter"

@@ -11,6 +11,7 @@ import { readEvents } from "@/lib/chat/stream";
 import type { CharacterContext } from "@/lib/chat/character";
 import { createChatSession, type ChatSession, type ChatMessage as Message } from "@/lib/chat/session";
 import { illustrationContext, changedCharacterLocation, mentionsClothing, plainDialogue, outfitContext } from "@/lib/chat/presentation";
+import { readerMentionsSchema } from "@/lib/novel/reader-name";
 import type { CharacterImageJob, VisualKind, IllustrationScene } from "@/lib/characters/gallery";
 import { storyStateSchema, type StoryState } from "@/lib/novel/state";
 import { speechStyleSchema, type SpeechStyle } from "@/lib/chat/speech";
@@ -198,7 +199,7 @@ export default function LiveChat({ character, characterDocumentId, rewindToken, 
     if (restartStory) { setStoryPreview(undefined); saved.storyPreview = undefined; }
     setStoryPhase("다음 전개 구상 중…");
     let answer = "", completed = false;
-    let nextChapter: { text: string; state: StoryState; readerNickname?: string | null } | undefined;
+    let nextChapter: { text: string; state: StoryState; readerNickname?: string | null; readerMentions?: number[] } | undefined;
     let draftPreview: string | undefined;
     let liveDraftVisible = false;
     let nextSpeech: SpeechStyle | undefined;
@@ -257,7 +258,8 @@ export default function LiveChat({ character, characterDocumentId, rewindToken, 
           if ((state.seriesStartChapter ?? 0) !== nextSeriesStart(storyState, additionalConcept))
             throw new Error("이야기 계획이 일치하지 않습니다. 다시 시도해주세요.");
           const readerNickname = typeof event.readerNickname === "string" && event.readerNickname.length <= 80 ? event.readerNickname : event.readerNickname === null ? null : undefined;
-          nextChapter = { text: event.text, state, readerNickname };
+          const readerMentions = readerMentionsSchema.safeParse(event.readerMentions).data;
+          nextChapter = { text: event.text, state, readerNickname, readerMentions };
         } else if (!isStory && event.type === "location" && typeof event.changed === "boolean") {
           locationChanged = event.changed;
         } else if (!isStory && event.type === "clothing" && typeof event.mentioned === "boolean") {
@@ -291,11 +293,12 @@ export default function LiveChat({ character, characterDocumentId, rewindToken, 
         setNotice("집필한 원고를 임시로 보여드려요. 회차 확정 전에 멈췄으며 하트는 차감하지 않았어요.");
         return;
       }
-      const prose = plainDialogue(isStory ? nextChapter?.text ?? "" : answer, isStory ? "prose" : "chat").trim();
+      const prose = nextChapter?.readerMentions ? nextChapter.text : plainDialogue(isStory ? nextChapter?.text ?? "" : answer, isStory ? "prose" : "chat").trim();
       if (!completed || !prose) throw new Error("응답이 중단되었습니다. 다시 시도해주세요.");
       if (timeline && saved.timeline?.state.revision !== timeline.revision) throw new Error("공통 시간선이 변경되었습니다. 다시 시도해주세요.");
       if (nextTimeline && saved.timeline) saved.timeline.state = nextTimeline;
-      const assistantMessage: Message = { role: "assistant", content: prose, ...(nextChapter?.readerNickname !== undefined ? { readerNickname: nextChapter.readerNickname } : {}) };
+      const assistantMessage: Message = { role: "assistant", content: prose, ...(nextChapter?.readerNickname !== undefined ? { readerNickname: nextChapter.readerNickname } : {}),
+        ...(nextChapter?.readerMentions ? { readerMentions: nextChapter.readerMentions } : {}) };
       if (isStory && nextChapter) {
         if (liveDraftVisible) scrollAfterDraft.current = log.current?.scrollTop;
         setStoryPreview(undefined); saved.storyPreview = undefined;

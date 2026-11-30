@@ -137,7 +137,8 @@ async function handle(request: Request, draftStore?: StoryDraftStore) {
             });
             if (timeline && !chapter.fromDraft) sendCompleted({ type: "timeline", expectedRevision: timeline.revision, state: advanceTimeline(timeline, character.name, undefined, chapter.state, storyState, chapter.closedPromises, userName,chapter.sharedChanges) });
             const readerNickname = userName === character.userName && userName !== character.name ? userName : null;
-            sendCompleted({ type: "chapter", text: chapter.text, state: chapter.state, expectedChapter: chapter.expectedChapter, readerNickname });
+            sendCompleted({ type: "chapter", text: chapter.text, state: chapter.state, expectedChapter: chapter.expectedChapter, readerNickname,
+              ...(readerNickname && chapter.readerMentions ? { readerMentions: chapter.readerMentions } : {}) });
             sendCompleted({ type: "done" });
           } catch (error) {
             const knownReasons = ["Chapter review failed", "Incomplete novel stage", "Empty novel stage", "Novel upstream failed", "Novel chapter too short", "Unsupported memory", "Invalid manuscript source"];

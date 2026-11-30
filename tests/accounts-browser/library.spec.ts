@@ -5,6 +5,7 @@ import { snapshotSchema } from "../../lib/platform/snapshot";
 import { createStudioSessions } from "../../lib/chat/session";
 import { emptyStoryState } from "../../lib/novel/state";
 import { koreaDay } from "../../lib/account/policy";
+import { renderReaderDraft } from "../../lib/novel/reader-name";
 
 const userId = "11111111-1111-4111-8111-111111111111";
 const characterId = "22222222-2222-4222-8222-222222222222";
@@ -16,6 +17,27 @@ const snapshot = snapshotSchema.parse({ version: 1, id: characterId,
   art: { title: "희진", summary: "서점에서 시작된 이야기", prompt: "private", style: "neutral", description: "서점", profile: { name: "희진", age: 25, personality: "다정함", concept: "서점의 친구" }, width: 72, height: 128, jobId },
   chat: sessions.chat, story: { ...sessions.story, documentId: novelId, lastJobId: jobId, archive, storyState: { ...emptyStoryState(), chapter: 5, previousProse: archive.at(-1)!.content,
     seriesArc: { endingMode: "final", endingPromise: "약속을 지킨다", installments: Array.from({ length: 5 }, (_, index) => ({ chapter: index + 1, goal: "목표", payoff: "결과" })) } } }, timeline: sessions.chat.timeline.state });
+
+test("the author sees plain prose and the chapter save retains reader reference locations", async ({ page }) => {
+  await signIn(page); await accountRoutes(page, false);
+  const { text, readerMentions } = renderReaderDraft("{{reader}}와 루나가 책장을 정리했다. Manuel은 책을 읽었다.", "Manuel Hampton");
+  await page.route("**/api/chat", route => {
+    const { storyState } = route.request().postDataJSON();
+    const state = { ...storyState, chapter: storyState.chapter + 1, previousProse: text };
+    const events = [{ type: "chapter", text, state, expectedChapter: storyState.chapter, readerNickname: "Manuel Hampton", readerMentions }, { type: "done" }];
+    return route.fulfill({ headers: { "content-type": "text/event-stream", "x-job-id": jobId }, body: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") });
+  });
+  await page.goto("/ideal/story");
+  await expect(page.getByRole("log")).toContainText("3번째 회차");
+  await page.getByRole("button", { name: "다음 이야기", exact: true }).evaluate(button => (button as HTMLButtonElement).click());
+  const saved = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/account") &&
+    request.postDataJSON().kind === "chapter" && request.postDataJSON().payload.story.storyState?.chapter === 4);
+  await page.getByRole("dialog", { name: "다음 이야기를 만들까요?" }).getByRole("button", { name: "이야기 만들기", exact: true }).click();
+  await expect(page.getByRole("log")).toContainText(text);
+  await expect(page.getByRole("log")).not.toContainText("{{reader}}");
+  const persisted = snapshotSchema.parse((await saved).postDataJSON().payload);
+  expect(persisted.story.archive?.at(-1)).toMatchObject({ content: text, readerNickname: "Manuel Hampton", readerMentions });
+});
 
 test("deleting later episodes from the story header preserves the selected episode", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
