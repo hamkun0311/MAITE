@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AccountError, isAccountOperator, requireAccount } from "@/lib/server/account";
+import { AccountError, blocksAdPlayback, requireAccount } from "@/lib/server/account";
 import { grantTestAdReward, testAdRewardStatus } from "@/lib/server/admob";
 import { allowedOrigin, corsHeaders, preflight, readTextBounded } from "@/lib/server/http";
 
@@ -11,7 +11,7 @@ async function handle(request: Request, claim: boolean) {
   try {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
     const { user } = await requireAccount(request);
-    if (isAccountOperator(user)) {
+    if (blocksAdPlayback(user)) {
       if (claim) throw new AccountError("이 계정에서는 광고 시청이 비활성화되어 있어요.", 403);
       return Response.json({ enabled: false }, { headers });
     }

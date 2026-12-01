@@ -41,6 +41,7 @@ export function MyPageScreen() {
     <Link className="native-reward-entry" href="/ideal/rewards">출석보상 <ChevronRight size={18}/></Link>
     <Link className="native-reward-entry" href="/ideal/support">문의하기 <ChevronRight size={18}/></Link>
     <Link className="native-reward-entry" href="/ideal/settlements">정산요청 <ChevronRight size={18}/></Link>
+    {user && account?.isAdmin && <Link className="native-reward-entry" href="/ideal/admin">관리자 페이지 <ChevronRight size={18}/></Link>}
     <section className="native-wallet"><span><HeartText text="보유 하트"/></span><WalletBalance wallet={account?.wallet}/><Link className="native-account-primary" href="/ideal/heart-history" aria-label="하트 사용 이력"><HeartText text="하트 사용 이력"/> <ChevronRight size={16}/></Link></section>
     <section className="native-settings-list"><h2>내 계정정보</h2><dl><div><dt>닉네임</dt><dd>{account?.profile?.display_name || "당신"}</dd></div><div><dt>성별</dt><dd>{account?.profile?.gender || "선택 안 함"}</dd></div><div><dt>무료 대화</dt><dd>{account?.wallet.free_chats ?? 0}회</dd></div></dl><p>대화와 소설은 캐릭터를 선택하면 볼 수 있어요.</p></section>
     <NotificationSettings/>
@@ -224,7 +225,7 @@ function SavedNovelPages({ chapters, selected, onSelect, snapshot }: { chapters:
   </div>;
 }
 
-type Listing = { id: string; seller_id: string; kind: "character" | "chapter"; title: string; description: string; active: boolean; created_at?: string; purchaseCount?: number; authorNickname?: string; characterName?: string; characterAge?: number; thumbnailUrl?: string; chapter?: number; novel?: { id: string; title: string; chapters: number } };
+type Listing = { id: string; seller_id: string | null; kind: "character" | "chapter"; title: string; description: string; active: boolean; created_at?: string; purchaseCount?: number; authorNickname?: string; characterName?: string; characterAge?: number; thumbnailUrl?: string; chapter?: number; novel?: { id: string; title: string; chapters: number } };
 
 const HOT_PURCHASE_COUNT = 10;
 const NEW_LISTING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -241,10 +242,20 @@ export function StoreScreen() {
   const [data, setData] = useState<{ listings: Listing[]; owned: string[] }>(); const [notice, setNotice] = useState(""); const [busy, setBusy] = useState(false);
   const [expandedNovels, setExpandedNovels] = useState<string[]>([]);
   const [selectedCharacterId, setSelectedCharacterId] = useState<string>();
-  const [loading,setLoading]=useState(accountEnabled);
-  useScreenLoading(loading);
-  const load = async (fresh = false) => { setLoading(true);try{if (fresh) invalidateApiReads(); setData(await jsonApi("/api/store"));}finally{setLoading(false);} };
+  const [loading, setLoading] = useState(accountEnabled);
+  async function load(fresh = false) {
+    setLoading(true);
+    try {
+      if (fresh) invalidateApiReads();
+      setData(await jsonApi("/api/store"));
+    } finally { setLoading(false); }
+  }
   useEffect(() => { if (accountEnabled()) void load().catch(error => setNotice(errorText(error))); }, []);
+  async function reloadCatalog() {
+    setNotice("");
+    try { await load(true); setNotice("서점을 새로고침했습니다."); }
+    catch (error) { setNotice(errorText(error)); }
+  }
   async function run(work: () => Promise<unknown>, success: string) { if (busy) return; setBusy(true); setNotice(""); try { await work(); await refresh(true); setNotice(success); } catch (error) { setNotice(errorText(error)); } finally { setBusy(false); } }
   const authorName = (listing: Listing) => listing.authorNickname?.trim();
   async function buy(listing: Listing) {
@@ -280,7 +291,8 @@ export function StoreScreen() {
   const selectedAuthor = selectedCharacter && authorName(selectedCharacter);
   const groups = new Map<string, Listing[]>();
   for (const listing of catalog.filter(item => item.kind === "chapter")) { const id = listing.novel?.id ?? listing.id; groups.set(id, [...(groups.get(id) ?? []), listing]); }
-  return <main className="account-page native-page"><div className="native-page-title"><div><h1>서점</h1><p>새로운 인연, 또 다른 이야기</p></div>{accountEnabled() ? <button type="button" className="native-title-icon" aria-label="서점 새로고침" title="서점 새로고침" disabled={busy} onClick={() => void run(() => load(true), "서점을 새로고침했습니다.")}><RefreshCw size={21} aria-hidden="true"/></button> : <BookOpen size={26}/>}</div><div className="native-tabs" role="tablist" aria-label="서점 분류"><button role="tab" aria-selected={filter === "character"} onClick={() => setFilter("character")}>캐릭터</button><button role="tab" aria-selected={filter === "chapter"} onClick={() => setFilter("chapter")}>소설</button></div>{!accountEnabled() ? <DemoNotice/> : <>
+  return <main className="account-page native-page"><div className="native-page-title"><div><h1>서점</h1><p>새로운 인연, 또 다른 이야기</p></div>{accountEnabled() ? <button type="button" className="native-title-icon" aria-label="서점 새로고침" title="서점 새로고침" disabled={busy || loading} onClick={() => void reloadCatalog()}><RefreshCw size={21} aria-hidden="true"/></button> : <BookOpen size={26}/>}</div><div className="native-tabs" role="tablist" aria-label="서점 분류"><button role="tab" aria-selected={filter === "character"} onClick={() => setFilter("character")}>캐릭터</button><button role="tab" aria-selected={filter === "chapter"} onClick={() => setFilter("chapter")}>소설</button></div>{!accountEnabled() ? <DemoNotice/> : <>
+    {loading && <p role="status">판매 목록을 불러오는 중…</p>}
     {filter === "character" ? <section className="account-panel bookshop-character-panel" aria-label="서점 캐릭터">
       <div className="bookshop-character-grid">{characters.map(listing => <button type="button" className="bookshop-character-tile" key={listing.id} onClick={() => { setNotice(""); setSelectedCharacterId(listing.id); }}>
         <span className="store-cover">

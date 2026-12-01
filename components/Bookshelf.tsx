@@ -21,10 +21,30 @@ import HeartText from "./HeartText";
 type Chapter={id:string;kind:string;title:string;chapter?:number;active?:boolean;novel?:{id:string;title:string;chapters:number}};
 type NovelCatalog = { listings: Chapter[]; owned: string[] };
 export function BookshelfScreen(){
- const {account,user}=useAccount();const {flushSave}=useStudioSession();
- const [owned,setOwned]=useState<Chapter[]>([]),[error,setError]=useState("");
- const [loading,setLoading]=useState(!!user);useScreenLoading(loading);
- useEffect(()=>{setOwned([]);setError("");if(!user){setLoading(false);return;}let alive=true;setLoading(true);void flushSave().catch(()=>{});void jsonApi("/api/store").then((data: NovelCatalog)=>{if(alive)setOwned(data.listings.filter(row=>data.owned.includes(row.id)));}).catch(()=>{if(alive)setError("구매한 작품을 불러오지 못했습니다.");}).finally(()=>{if(alive)setLoading(false);});return()=>{alive=false;};},[user?.id]);
+ const { account, user } = useAccount();
+ const { flushSave } = useStudioSession();
+ const [owned, setOwned] = useState<Chapter[]>([]);
+ const [error, setError] = useState("");
+ const [loading, setLoading] = useState(!!user);
+ const [revision, setRevision] = useState(0);
+ useEffect(() => {
+  setOwned([]);
+  setError("");
+  setLoading(!!user);
+  if (!user) return;
+  let active = true;
+  void jsonApi("/api/store?owned=1").then((data: NovelCatalog) => {
+   if (!active) return;
+   const ownedIds = new Set(data.owned);
+   setOwned(data.listings.filter(row => ownedIds.has(row.id)));
+  }).catch(() => {
+   if (active) setError("구매한 작품을 불러오지 못했습니다.");
+  }).finally(() => {
+   if (active) setLoading(false);
+  });
+  return () => { active = false; };
+ }, [user?.id, revision]);
+ useEffect(() => { if (user) void flushSave().catch(() => undefined); }, [user?.id]);
  const groups=new Map<string,Chapter>();for(const row of owned)if(row.kind==="chapter")groups.set(row.novel?.id??row.id,row);
  const characters = owned.filter(row => row.kind === "character");
  const novels=libraryNovels(account?.documents??[]);
@@ -35,7 +55,9 @@ export function BookshelfScreen(){
  {characters.length > 0 && <section className="native-session-list" aria-label="구매한 캐릭터">
   <h2>구매한 캐릭터</h2>{characters.map(character => <Link key={character.id} href={`/ideal/library/gallery/${character.id}`}><Images size={26}/><div><h3>{character.title}</h3><p>갤러리</p></div><ChevronRight size={18}/></Link>)}
  </section>}
- {!loading&&!novels.length&&!owned.length&&<div className="native-empty"><BookOpen size={38}/><p>아직 소유한 작품이 없어요.</p></div>}{error&&<p role="status">{error}</p>}</main>;
+ {loading&&<p role="status">구매한 작품을 불러오는 중…</p>}
+ {!loading&&!error&&!novels.length&&!owned.length&&<div className="native-empty"><BookOpen size={38}/><p>아직 소유한 작품이 없어요.</p></div>}
+ {error&&<div><p role="status">{error}</p><button className="native-outline" type="button" onClick={()=>setRevision(value=>value+1)}>다시 불러오기</button></div>}</main>;
 }
 type PurchasedImage = { id: string; jobId?: string; kind: "character" | "illustration"; scene?: IllustrationScene; title: string; url: string; thumbnailUrl?: string };
 type PurchasedChapter = { content: { text: string }; images?: PurchasedImage[]; imageUrl?: string; thumbnailUrl?: string };

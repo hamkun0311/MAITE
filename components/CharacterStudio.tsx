@@ -149,6 +149,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
   const loadSequence = useRef(0);
   const owner = useRef("anonymous");
   const pendingFocus = useRef<"result" | "profile" | null>(null);
+  const restoredInBackground = useRef(false);
   const app = useRef<HTMLDivElement>(null);
   const menu = pathname === "/ideal/chat" ? "chat" : pathname === "/ideal/story" ? "story" : pathname === "/ideal/gallery" ? "gallery" : "image";
   useEffect(() => {
@@ -263,8 +264,9 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     const { url: _url, ...savedArt } = art;
     return snapshotSchema.parse({ version: 1, id: documentId.current, rewindToken, art: savedArt, chat: sessionSnapshot(sessions.current.chat), story: sessionSnapshot(sessions.current.story), timeline: sessions.current.chat.timeline.state, gallery: visuals.images.map(({ url: _url, blob: _blob, ...image }) => image), backgrounds: visuals.backgrounds });
   }
-  function restore(data: StudioSnapshot, blob: Blob, gallery: { id: string; blob: Blob }[] = [], navigate=true) {
+  function restore(data: StudioSnapshot, blob: Blob, gallery: { id: string; blob: Blob }[] = [], navigate = true) {
     cancel(); visuals.clear(); documentId.current = data.id;
+    restoredInBackground.current = !navigate;
     setRewindToken(data.rewindToken);
     sessions.current = restoreSessions(data); previous.current = blob;
     const url = URL.createObjectURL(blob); visuals.registerOriginal(blob, url, data.art.title, data.art);
@@ -272,7 +274,8 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     visuals.restoreImages(gallery.flatMap((image, index) => { const metadata = data.gallery.find(meta => meta.id === image.id) ?? metadataRows[index]; return metadata ? [{ ...metadata, blob: image.blob }] : []; }), data.backgrounds);
     setDraft({ ...data.art.profile, age: String(data.art.profile.age), gender: data.art.profile.gender ?? "", appearance: data.art.profile.appearance ?? "", funElement: data.art.profile.funElement ?? "" });
     setSelectedRenderStyle(selectableRenderStyle.safeParse(data.art.renderStyle).data ?? defaultRenderStyle);
-    setArt({ ...data.art, url }); setMessages([]); if(navigate)router.push(accountEnabled() ? "/ideal/new" : "/ideal");
+    setArt({ ...data.art, url }); setMessages([]);
+    if (navigate) openMenu("image");
   }
   async function persistSnapshot(snapshot: StudioSnapshot, currentOwner: string) {
     if (owner.current !== currentOwner || suppressedDocuments.current.has(snapshot.id)) return;
@@ -341,7 +344,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     const load = ++loadSequence.current; const currentOwner = owner.current;
     const loadingPath=currentPath.current;setDocumentLoad({path:loadingPath,loading:true});
     try{
-    if (documentId.current === id && art) { if(navigate)router.push("/ideal/new"); return; }
+    if (documentId.current === id && art) { if (navigate) openMenu("image"); return; }
     // Persist the outgoing character before replacing the shared session refs.
     if (art && previous.current) await saveCloud();
     else await cloudQueue.current.catch(() => undefined);
@@ -387,7 +390,13 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
   useEffect(() => {
     owner.current = user?.id ?? "anonymous";
     const currentOwner = owner.current;
-    if (isNative() && user && menu!=="chat" && menu!=="story") void localSnapshot(currentOwner).then(async value => { if (value && owner.current === currentOwner && account?.documents.some(doc => doc.id === value.snapshot.id)) await loadCloud(value.snapshot.id); }).catch(() => setError("저장 내용을 불러오지 못했습니다. 캐릭터 목록에서 다시 선택해주세요."));
+    if (!isNative() || !user || menu === "chat" || menu === "story") return;
+    const path = currentPath.current;
+    const load = loadSequence.current;
+    void localSnapshot(currentOwner).then(async value => {
+      if (value && owner.current === currentOwner && currentPath.current === path && loadSequence.current === load &&
+        account?.documents.some(doc => doc.id === value.snapshot.id)) await loadCloud(value.snapshot.id, false, path);
+    }).catch(() => setError("저장 내용을 불러오지 못했습니다. 캐릭터 목록에서 다시 선택해주세요."));
   }, [user?.id]);
   const ownedCharacters=account?.documents.filter(doc=>doc.kind==="studio"||doc.kind==="character")??[];
   const activityRestoring=!!(accountEnabled()&&user&&!art&&(menu==="chat"||menu==="story")&&ownedCharacters.length&&(activityRestore?.path!==pathname||activityRestore.loading));
@@ -405,7 +414,17 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
   },[user?.id,pathname,account?.documents]);
   useEffect(()=>{if(user&&art){try{sessionStorage.setItem(`maite-active-character:${user.id}`,documentId.current);}catch{}}},[user?.id,art?.url]);
   useEffect(() => {
-    const changed = (event: Event) => { owner.current = (event as CustomEvent<string>).detail; reset({ keepImageAttempt: true }); visuals.clearArchive(); if (isNative()) void localSnapshot(owner.current).then(value => { if (value && owner.current === (event as CustomEvent<string>).detail) restore(snapshotSchema.parse(value.snapshot), value.blob, value.gallery); }).catch(() => setError("기기의 저장 내용을 불러오지 못했습니다.")); };
+    const changed = (event: Event) => {
+      const nextOwner = (event as CustomEvent<string>).detail;
+      owner.current = nextOwner;
+      const load = ++loadSequence.current;
+      reset({ keepImageAttempt: true, navigate: false });
+      visuals.clearArchive();
+      if (isNative()) void localSnapshot(nextOwner).then(value => {
+        if (value && owner.current === nextOwner && loadSequence.current === load)
+          restore(snapshotSchema.parse(value.snapshot), value.blob, value.gallery, false);
+      }).catch(() => setError("기기의 저장 내용을 불러오지 못했습니다."));
+    };
     const background = () => { snapshotRef.current(); };
     const committed = () => snapshotRef.current();
     window.addEventListener("maite-account-change", changed); window.addEventListener("maite-background", background); window.addEventListener("maite-session-committed", committed);
@@ -413,7 +432,13 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => { snapshotRef.current(); }, [art]);
   useEffect(() => { snapshotRef.current(); }, [visuals.images, visuals.backgrounds]);
-  useEffect(() => { if (isNative() && !accountEnabled()) void localSnapshot("anonymous").then(value => { if (value) restore(snapshotSchema.parse(value.snapshot), value.blob, value.gallery); }).catch(() => setError("저장 내용을 불러오지 못했습니다.")); }, []);
+  useEffect(() => {
+    if (!isNative() || accountEnabled()) return;
+    const load = loadSequence.current;
+    void localSnapshot("anonymous").then(value => {
+      if (value && loadSequence.current === load) restore(snapshotSchema.parse(value.snapshot), value.blob, value.gallery, false);
+    }).catch(() => setError("저장 내용을 불러오지 못했습니다."));
+  }, []);
   useEffect(
     () => () => {
       controller.current?.abort();
@@ -429,7 +454,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (busy || confirmingCharacter) return;
     if (art) {
-      result.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!restoredInBackground.current) result.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     if (messages.length)
@@ -453,7 +478,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     }
     setBusy(false);
   }
-  function reset({ keepImageAttempt = false } = {}) {
+  function reset({ keepImageAttempt = false, navigate = true } = {}) {
     if (!keepImageAttempt) forgetImageAttempt(owner.current, "character");
     setDocumentLoad(undefined);
     cancel();
@@ -463,9 +488,11 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     sessions.current = createStudioSessions();
     documentId.current = crypto.randomUUID();
     setRewindToken(undefined);
-    pendingFocus.current = "profile";
-    router.replace(accountEnabled() ? "/ideal/new" : "/ideal", { scroll: false });
-    if (menu === "image") focusCreation("profile");
+    pendingFocus.current = navigate ? "profile" : null;
+    if (navigate) {
+      router.replace(accountEnabled() ? "/ideal/new" : "/ideal", { scroll: false });
+      if (menu === "image") focusCreation("profile");
+    }
     setDraft({ name: "", age: "", gender: "", appearance: "", personality: "", funElement: "", concept: "" });
     setSelectedRenderStyle(defaultRenderStyle);
     previous.current = null;
@@ -483,6 +510,7 @@ export default function CharacterStudio({ children }: { children: ReactNode }) {
     if (controller.current || confirmingCharacter) return;
     const parsedProfile = characterProfileSchema.safeParse({ ...draft, age: Number(draft.age), appearance: draft.appearance.trim() || undefined, funElement: draft.funElement.trim() || undefined });
     if (!parsedProfile.success) { setError("캐릭터 이름·나이·성별·성격·컨셉을 입력해주세요."); return; }
+    restoredInBackground.current = false;
     if (blocksImageGeneration({profile:parsedProfile.data})) { showPolicyNotice(); return; }
     const balance = (account?.wallet.transferable ?? 0) + (account?.wallet.bonus ?? 0);
     const retrying = hasImageAttempt(owner.current, "character");

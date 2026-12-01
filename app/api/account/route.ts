@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { AccountError, isAccountOperator, requireAccount, rpc } from "@/lib/server/account";
+import { AccountError, blocksAdPlayback, isAccountOperator, requireAccount, rpc } from "@/lib/server/account";
+import { heartHistoryCursor, readHeartHistory } from "@/lib/server/heart-history";
 import { allowedOrigin, corsHeaders, preflight } from "@/lib/server/http";
 import { userProfileSchema } from "@/lib/account/profile";
 import { responseTimings } from "@/lib/server/timing";
@@ -30,15 +31,9 @@ export async function GET(request: Request) {
       return Response.json({ wallet: result.data }, { headers });
     }
     if (url.searchParams.get("history") === "1") {
-      const before = z.string().regex(/^[1-9]\d{0,18}$/).refine(value => BigInt(value) <= 9223372036854775807n).nullable().parse(url.searchParams.get("before"));
-      const pageSize = 30;
-      let query = db.from("heart_ledger").select("entry:id::text,transferable,bonus,reason,created_at")
-        .eq("user_id", user.id).or("transferable.neq.0,bonus.neq.0").order("id", { ascending: false }).limit(pageSize + 1);
-      if (before) query = query.lt("id", before);
-      const { data, error } = await measure("history_db", () => query);
-      if (error || !data) throw new AccountError("하트 사용 이력을 불러오지 못했습니다.", 503);
-      const entries = data.slice(0, pageSize);
-      return Response.json({ entries, next: data.length > pageSize ? entries.at(-1)?.entry : undefined }, { headers });
+      const before = heartHistoryCursor.parse(url.searchParams.get("before"));
+      const history = await measure("history_db", () => readHeartHistory(db, user.id, before));
+      return Response.json(history, { headers });
     }
     if (url.searchParams.get("previews") === "1") {
       const [jobs, orders] = await measure("images_db", () => Promise.all([
@@ -76,19 +71,20 @@ export async function GET(request: Request) {
       return Response.json(data, { headers });
     }
     await measure("expiry", () => rpc("expire_generations", { p_user: user.id }));
-    const results = await measure("account_db", () => Promise.all([
+    const [wallet, profile, documents, isAdmin] = await measure("account_db", () => Promise.all([
       db.from("wallets").select("transferable,bonus,free_chats").eq("user_id", user.id).single(),
       db.from("profiles").select("display_name").eq("id", user.id).single(),
       db.from("documents").select("id,title,kind,updated_at,character_name:payload->art->profile->>name,job_id:payload->art->>jobId,listing_id:payload->art->>listingId,source_id:payload->>id,chapter:payload->story->storyState->>chapter,novel_id:payload->story->>documentId,next_goal:payload->story->storyState->>nextChapterGoal,series_start:payload->story->storyState->>seriesStartChapter,series_ending:payload->story->storyState->seriesArc->>endingMode").eq("user_id", user.id).is("deleted_at", null).order("updated_at", { ascending: false }).limit(200),
+      isAccountOperator(db, user.id),
     ]));
-    if (results.some(result => result.error)) throw new AccountError("계정 정보를 불러오지 못했습니다. DB 마이그레이션을 확인해주세요.", 503);
+    if (wallet.error || profile.error || documents.error) throw new AccountError("계정 정보를 불러오지 못했습니다. DB 마이그레이션을 확인해주세요.", 503);
     const savedProfile = userProfileSchema.safeParse(user.user_metadata?.maite_profile);
     const avatarPath = user.user_metadata?.maite_avatar_path;
     const avatarUrl = typeof avatarPath === "string" && avatarPath.startsWith(`${user.id}/profile/`) && /^[-a-zA-Z0-9/_.]+$/.test(avatarPath)
       ? (await signedImages.get(db, user.id, [avatarPath])).get(avatarPath) : undefined;
-    const adPlaybackBlocked = isAccountOperator(user);
-    return Response.json({ userId: user.id, email: user.email, wallet: results[0].data, profile: { ...results[1].data, onboarded: savedProfile.success, ...(savedProfile.success ? { display_name: savedProfile.data.nickname, gender: savedProfile.data.gender, age: savedProfile.data.age } : {}) }, documents: results[2].data, jobs: [],
-      avatarUrl, billingEnabled: process.env.GOOGLE_PLAY_BILLING_ENABLED === "true", adsEnabled: !adPlaybackBlocked && process.env.ADMOB_REWARDS_ENABLED === "true", adPlaybackBlocked }, { headers });
+    const adPlaybackBlocked = blocksAdPlayback(user);
+    return Response.json({ userId: user.id, email: user.email, wallet: wallet.data, profile: { ...profile.data, onboarded: savedProfile.success, ...(savedProfile.success ? { display_name: savedProfile.data.nickname, gender: savedProfile.data.gender, age: savedProfile.data.age } : {}) }, documents: documents.data, jobs: [],
+      avatarUrl, isAdmin, billingEnabled: process.env.GOOGLE_PLAY_BILLING_ENABLED === "true", adsEnabled: !adPlaybackBlocked && process.env.ADMOB_REWARDS_ENABLED === "true", adPlaybackBlocked }, { headers });
   } catch (error) { return Response.json({ error: error instanceof AccountError ? error.message : "요청을 확인해주세요." }, { status: error instanceof AccountError ? error.status : 400, headers }); }
 }
 export async function POST(request: Request) {

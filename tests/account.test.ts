@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { allowedOrigin, corsHeaders } from "../lib/server/http.ts";
 import { withGeneration } from "../lib/server/generation.ts";
@@ -8,7 +8,7 @@ import { snapshotSchema, restoreSessions } from "../lib/platform/snapshot.ts";
 import { createStudioSessions } from "../lib/chat/session.ts";
 import { adRewardConfirmed, grantTestAdReward, testAdRewardStatus, verifyAdmob } from "../lib/server/admob.ts";
 import { verifyPurchase, playAccountId } from "../lib/server/play.ts";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { novelListings, unpublishedNovelRows, isPublishedNovel, listingId } from "../lib/server/publishing.ts";
 import { personalizeNovelText, renderMarkedReaderMentions, renderReaderDraft } from "../lib/novel/reader-name.ts";
 import { novelComplete, libraryNovels } from "../lib/account/library.ts";
@@ -18,6 +18,188 @@ import { PRODUCTS } from "../lib/account/policy.ts";
 import { GET as readSupport, POST as writeSupport } from "../app/api/support/route.ts";
 import { GET as readSettlements, POST as requestSettlement } from "../app/api/settlements/route.ts";
 import { GET as readNotices, POST as publishNotice } from "../app/api/notices/route.ts";
+import { GET as readAdmin, POST as changeAdmin } from "../app/api/admin/route.ts";
+
+test("admin endpoints authorize against the table and deny revoked and unauthenticated users", async t => {
+  for (const [key, value] of Object.entries({ ACCOUNT_FEATURES_ENABLED: "true", NEXT_PUBLIC_SUPABASE_URL: "https://admin.test", SUPABASE_SERVICE_ROLE_KEY: "admin-test-key" })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  let hasRole = false;
+  let grants = 0;
+  let userLists = 0;
+  let imageSigns = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(String(url));
+    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email: "operator@example.com" });
+    if (target.pathname === "/rest/v1/administrators") return Response.json(hasRole ? [{ user_id: A }] : []);
+    if (target.pathname === "/rest/v1/documents") {
+      assert.equal(target.searchParams.get("user_id"), `eq.${B}`);
+      assert.equal(target.searchParams.get("deleted_at"), "is.null");
+      const select = target.searchParams.get("select") ?? "";
+      assert.ok(!select.includes("chat"));
+      if (select.includes("archive:")) return Response.json([{ title: "Novel", chapter: "3", archive: [
+        { role: "user", content: "Private writing instructions" },
+        { role: "assistant", content: "09:00 · Station\nThird chapter." },
+      ] }]);
+      assert.equal(target.searchParams.get("payload->art->>listingId"), "is.null");
+      return Response.json([{ id: job, title: "Character", updated_at: "2026-12-01", profile: { name: "Character", personality: "Cheerful", privateField: "not returned" } }]);
+    }
+    if (target.pathname === "/rest/v1/generation_jobs") {
+      assert.equal(target.searchParams.get("status"), "eq.completed");
+      if (target.searchParams.get("user_id") !== `eq.${B}`) return Response.json([]);
+      return Response.json([{ id: job, kind: "illustration", created_at: "2026-12-01", storage_path: `${B}/scene.jpg`, headers: { "x-character-title": "Scene", privateField: "not returned" } }]);
+    }
+    if (target.pathname.endsWith("/object/sign/maite-private")) {
+      const { paths } = JSON.parse(String(init?.body));
+      imageSigns++;
+      assert.deepEqual(paths, [`${B}/scene.jpg`]);
+      return Response.json([{ path: paths[0], signedURL: `/object/sign/maite-private/${paths[0]}?token=fixture` }]);
+    }
+    if (target.pathname === "/auth/v1/admin/users") {
+      assert.equal(target.searchParams.get("per_page"), "15");
+      const page = target.searchParams.get("page");
+      assert.ok(page === "1" || page === "10" || page === "11");
+      userLists++;
+      const users = Array.from({ length: page === "11" ? 1 : 15 }, (_, index) => ({
+        id: String(index), email: `user${index}@example.com`, phone: "private-field",
+        user_metadata: { maite_profile: { nickname: "  Reader  " }, privateField: "private-metadata" },
+      }));
+      const headers = page === "11" ? undefined : { Link: `<https://admin.test/auth/v1/admin/users?page=${Number(page) + 1}>; rel="next"` };
+      return Response.json({ users }, { headers });
+    }
+    assert.equal(target.pathname, "/rest/v1/rpc/admin_grant_hearts");
+    assert.deepEqual(JSON.parse(String(init?.body)), { p_operator: A, p_id: job, p_user: B, p_kind: "bonus", p_amount: 10, p_note: "test" });
+    grants++;
+    return Response.json(null);
+  });
+  const request = (body?: object, signedIn = true) => new Request("http://localhost/api/admin", {
+    method: body ? "POST" : "GET", headers: signedIn ? { Authorization: "Bearer fixture" } : {},
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const grant = { action: "grantHearts", id: job, userId: B, kind: "bonus", amount: 10, note: "test" };
+  assert.equal((await readAdmin(request(undefined, false))).status, 401);
+  assert.equal((await readAdmin(request())).status, 403);
+  const accounts = (page?: number) => new Request(`http://localhost/api/admin?section=accounts${page === undefined ? "" : `&page=${page}`}`, {
+    headers: { Authorization: "Bearer fixture" },
+  });
+  const content = (kind: string, detail = false, owner = B) =>
+    new Request(`http://localhost/api/admin?section=content${detail ? "-detail" : ""}&kind=${kind}&userId=${owner}&id=${job}`, { headers: { Authorization: "Bearer fixture" } });
+  assert.equal((await readAdmin(accounts())).status, 403);
+  assert.equal((await readAdmin(content("images", true))).status, 403);
+  assert.equal(imageSigns, 0);
+  assert.equal(userLists, 0);
+  assert.equal((await changeAdmin(request(grant))).status, 403);
+  hasRole = true;
+  const access = await readAdmin(request());
+  assert.equal(access.status, 200);
+  assert.equal(access.headers.get("Cache-Control"), "private, no-store");
+  assert.equal((await readAdmin(accounts(0))).status, 400);
+  const first = await readAdmin(accounts());
+  assert.equal(first.headers.get("Cache-Control"), "private, no-store");
+  const firstPage = await first.json();
+  assert.equal(firstPage.accounts.length, 15);
+  assert.equal(firstPage.hasMore, true);
+  assert.deepEqual(firstPage.accounts[0], { id: "0", email: "user0@example.com", display_name: "Reader" });
+  assert.equal((await (await readAdmin(accounts(10))).json()).hasMore, true);
+  const last = await (await readAdmin(accounts(11))).json();
+  assert.equal(last.accounts.length, 1);
+  assert.equal(last.hasMore, false);
+  const character = await (await readAdmin(content("characters", true))).json();
+  assert.deepEqual(character, { kind: "characters", title: "Character", personality: "Cheerful" });
+  const novel = await (await readAdmin(content("novels", true))).json();
+  assert.deepEqual(novel, { kind: "novels", title: "Novel", chapters: [{ chapter: 3, text: "Third chapter." }] });
+  assert.equal((await readAdmin(content("images", true, A))).status, 404);
+  assert.equal(imageSigns, 0);
+  const image = await readAdmin(content("images", true));
+  assert.equal(image.headers.get("Cache-Control"), "private, no-store");
+  assert.match((await image.json()).imageUrl, /scene\.jpg\?token=fixture$/);
+  assert.equal(imageSigns, 1);
+  assert.equal((await changeAdmin(request({ ...grant, amount: -10 }))).status, 400);
+  assert.equal((await changeAdmin(request(grant))).status, 200);
+  hasRole = false;
+  assert.equal((await changeAdmin(request(grant))).status, 403);
+  assert.equal(grants, 1);
+});
+
+test("admin migration protects roles, grants hearts once, moderates every chapter and preserves purchases on account deletion", async () => {
+  const db = new PGlite();
+  const migrations = new URL("../supabase/migrations/", import.meta.url);
+  const buyer = randomUUID();
+  const novel = randomUUID();
+  const character = randomUUID();
+  const first = randomUUID(), second = randomUUID(), settlement = randomUUID();
+  try {
+    await db.exec(`create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create schema storage;
+      create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz, created_at timestamptz default now(),
+        raw_user_meta_data jsonb default '{}');
+      create function auth.uid() returns uuid language sql as $$ select '${A}'::uuid $$;
+      create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);`);
+    await db.query("insert into auth.users(id,email,email_confirmed_at) values($1,'ohs999999@gmail.com',now()),($2,'seller@example.com',now()),($3,'buyer@example.com',now())", [A, B, buyer]);
+    for (const file of (await readdir(migrations)).filter(name => name.endsWith(".sql")).sort())
+      await db.exec(await readFile(new URL(file, migrations), "utf8"));
+    assert.deepEqual((await db.query("select user_id from administrators")).rows, [{ user_id: A }]);
+    await db.exec("set role authenticated");
+    await assert.rejects(db.query("insert into administrators(user_id) values($1)", [B]), /permission denied/);
+    await assert.rejects(db.query("select admin_find_account($1,$2,null)", [A,B]), /permission denied/);
+    await assert.rejects(db.query("select admin_list_account_novels($1,$2,0)", [A,B]), /permission denied/);
+    await db.exec("set role service_role");
+    await assert.rejects(db.query("select admin_find_account($1,$2,null)", [B,A]), /admin_required/);
+    await assert.rejects(db.query("select admin_list_account_novels($1,$2,0)", [B,A]), /admin_required/);
+    assert.deepEqual((await db.query("select id from admin_find_account($1,null,'SELLER@EXAMPLE.COM')", [A])).rows, [{ id: B }]);
+    const grant = (amount: number) => db.query("select admin_grant_hearts($1,$2,$3,'transferable',$4,'test')", [A,job,B,amount]);
+    await grant(600);
+    await grant(600);
+    await assert.rejects(grant(601), /admin_request_conflict/);
+    await assert.rejects(db.query("select admin_delete_account($1,$1,'ohs999999@gmail.com')", [A]), /admin_account_protected/);
+    await db.exec("reset role");
+    const novelState = { storyState: { chapter: 2 } };
+    await db.query(`insert into documents(id,user_id,title,kind,payload) values
+      ($1,$2,'Main novel','chapter',$3), (gen_random_uuid(),$2,'Duplicate','studio',$4),
+      (gen_random_uuid(),$2,'Legacy novel','studio',$3), (gen_random_uuid(),$5,'Foreign novel','chapter',$3)`,
+      [novel, B, { story: novelState }, { story: { ...novelState, documentId: novel } }, buyer]);
+    await db.query(`insert into documents(id,user_id,title,kind,payload) select gen_random_uuid(),$1,'Saved '||i,'chapter',$2
+      from generate_series(1,15) i`, [B, { story: novelState }]);
+    await db.query("insert into documents(id,user_id,title,kind,payload,deleted_at) values(gen_random_uuid(),$1,'Deleted','chapter',$2,now())",
+      [B, { story: novelState }]);
+    const page0 = (await db.query<{title: string}>("select title from admin_list_account_novels($1,$2,0)", [A,B])).rows;
+    const page1 = (await db.query<{title: string}>("select title from admin_list_account_novels($1,$2,1)", [A,B])).rows;
+    assert.equal(page0.length, 16);
+    assert.equal(page1.length, 2);
+    const allTitles = [...page0.slice(0,15), ...page1].map(row => row.title);
+    assert.equal(new Set(allTitles).size, 17);
+    assert.ok(allTitles.includes("Main novel") && allTitles.includes("Legacy novel"));
+    assert.ok(!["Duplicate", "Foreign novel", "Deleted"].some(title => allTitles.includes(title)));
+    assert.deepEqual((await db.query("select transferable from heart_ledger where user_id=$1 and reason='admin_grant'", [B])).rows, [{ transferable: 600 }]);
+    assert.deepEqual((await db.query("select transferable from wallets where user_id=$1", [B])).rows, [{ transferable: 600 }]);
+
+    const chapterContent = { novel: { id: novel, title: "Novel", chapters: 2 }, chapter: 1, text: "Chapter text" };
+    await db.query("insert into store_listings(id,seller_id,kind,title,description,content) values($1,$3,'chapter','Novel 1','',$4),($2,$3,'chapter','Novel 2','',$5),($6,$3,'character','Character','',$7)",
+      [first, second, B, chapterContent, { ...chapterContent, chapter: 2 }, character, { imageJobId: job }]);
+    await db.query("insert into store_orders(id,listing_id,buyer_id,seller_id,base_price,buyer_fee,seller_fee) values(gen_random_uuid(),$1,$2,$3,10,0,2)", [first,buyer,B]);
+    assert.deepEqual((await db.query("select admin_stop_sale($1,$2,'chapter') as count", [A,first])).rows, [{ count: 2 }]);
+    assert.deepEqual((await db.query("select admin_stop_sale($1,$2,'chapter') as count", [A,first])).rows, [{ count: 0 }]);
+    await assert.rejects(db.query("select buy_store_listing($1,gen_random_uuid(),$2)", [A,first]), /invalid_listing/);
+    await assert.rejects(db.query("update store_listings set active=true where id=$1", [second]), /sale_moderated/);
+    await assert.rejects(db.query("insert into store_listings(seller_id,kind,title,description,content,active) values($1,'chapter','Novel 3','',$2,false)", [B, { ...chapterContent, chapter: 3 }]), /sale_moderated/);
+    await db.query("select admin_stop_sale($1,$2,'character')", [A,character]);
+    await assert.rejects(db.query("insert into store_listings(seller_id,kind,title,description,content) values($1,'character','Copy','',$2)", [B, { imageJobId: job, sourceDocumentId: randomUUID() }]), /sale_moderated/);
+    await db.query("select request_heart_settlement($1,$2,'2099-01-10',500,'bank','012345','holder',true)", [B,settlement]);
+    const remove = (email: string) => db.query("select admin_delete_account($1,$2,$3)", [A,B,email]);
+    await assert.rejects(remove("another@example.com"), /admin_email_mismatch/);
+    await assert.rejects(remove("seller@example.com"), /admin_settlement_pending/);
+    await db.query("select complete_heart_settlement($1,$2)", [settlement,A]);
+    await remove("seller@example.com");
+    await remove("seller@example.com");
+    assert.deepEqual((await db.query("select id from auth.users where id=$1", [B])).rows, []);
+    assert.deepEqual((await db.query("select user_id from wallets where user_id=$1", [B])).rows, []);
+    assert.deepEqual((await db.query("select listing_id, seller_id from store_orders where buyer_id=$1", [buyer])).rows, [{ listing_id: first, seller_id: null }]);
+    assert.deepEqual((await db.query("select id, active, seller_id from store_listings")).rows, [{ id: first, active: false, seller_id: null }]);
+    assert.deepEqual((await db.query("select user_id, account_number, amount_won::int from heart_settlements where id=$1", [settlement])).rows,
+      [{ user_id: null, account_number: null, amount_won: 1000 }]);
+  } finally { await db.close(); }
+});
 
 test("only the verified operator sees settlement account numbers and can record completion", async t => {
   for (const [key, value] of Object.entries({ ACCOUNT_FEATURES_ENABLED: "true", NEXT_PUBLIC_SUPABASE_URL: "https://settlements.test", SUPABASE_SERVICE_ROLE_KEY: "settlements-test-key" })) {
@@ -25,27 +207,30 @@ test("only the verified operator sees settlement account numbers and can record 
     process.env[key] = value;
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
-  let email = "reader@example.com", confirmed = true;
+  let email = "reader@example.com", isAdmin = false;
   let writes = 0;
   const paidAt = "2026-11-27T01:00:00Z";
   let completedAt: string | undefined;
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
     const target = new URL(String(url));
-    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email, email_confirmed_at: confirmed ? "2026-11-26T00:00:00Z" : undefined });
+    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email, email_confirmed_at: "2026-11-26T00:00:00Z" });
+    if (target.pathname === "/rest/v1/administrators") {
+      assert.equal(target.searchParams.get("user_id"), `eq.${A}`);
+      return Response.json(isAdmin ? [{ user_id: A }] : []);
+    }
     if (target.pathname.endsWith("/rpc/request_heart_settlement")) {
       assert.deepEqual(JSON.parse(String(init?.body)), { p_user: A, p_id: B, p_payout_on: "2099-01-10", p_hearts: 500, p_bank: "은행", p_account_number: "0123456789", p_account_holder: "예금주", p_consent: true });
       writes++;
       return Response.json(null);
     }
     if (target.pathname.endsWith("/rpc/complete_heart_settlement")) {
-      assert.equal(email, "ohs999999@gmail.com");
-      assert.equal(confirmed, true);
+      assert.equal(isAdmin, true);
       assert.deepEqual(JSON.parse(String(init?.body)), { p_id: B, p_operator: A });
       completedAt = paidAt;
       return Response.json(paidAt);
     }
     assert.equal(target.pathname, "/rest/v1/heart_settlements");
-    const operator = confirmed && email === "ohs999999@gmail.com";
+    const operator = isAdmin;
     assert.equal(target.searchParams.get("user_id"), operator ? null : `eq.${A}`);
     assert.equal(target.searchParams.get("select")?.split(",").includes("account_number"), operator);
     assert.equal(target.searchParams.get("payout_on"), "eq.2099-01-10");
@@ -63,10 +248,10 @@ test("only the verified operator sees settlement account numbers and can record 
   const complete = { action: "complete", id: B };
   assert.equal((await requestSettlement(request(complete))).status, 403);
   email = "ohs999999@gmail.com";
-  confirmed = false;
+  isAdmin = false;
   assert.equal((await (await readSettlements(request())).json()).isAdmin, false);
   assert.equal((await requestSettlement(request(complete))).status, 403);
-  confirmed = true;
+  email = "operator@example.com"; isAdmin = true;
   assert.deepEqual(await (await readSettlements(request())).json(), { requests: [{ id: B, user_id: B, payout_on: "2099-01-10", account_number: "0123456789", canCancel: false }], isAdmin: true, hasMore: false });
   const input = { id: B, month: "2099-01", hearts: 500, bank: "은행", accountNumber: "0123-456789", accountHolder: "예금주", consent: true };
   assert.equal((await requestSettlement(request({ ...input, consent: false }))).status, 400);
@@ -75,7 +260,7 @@ test("only the verified operator sees settlement account numbers and can record 
   const response = await requestSettlement(request(complete));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, completedAt: paidAt });
-  email = "reader@example.com";
+  email = "reader@example.com"; isAdmin = false;
   assert.deepEqual(await (await readSettlements(request())).json(), { requests: [{ id: B, payout_on: "2099-01-10", completed_at: paidAt, canCancel: false }], isAdmin: false, hasMore: false });
 });
 
@@ -85,11 +270,15 @@ test("signed-in readers can read notices and only the verified operator can publ
     process.env[key] = value;
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
-  let email = "reader@example.com", confirmed = true, writes = 0;
+  let email = "reader@example.com", isAdmin = false, writes = 0;
   const item = { id: B, title: "점검 안내", body: "점검 예정" };
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
     const target = new URL(String(url));
-    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email, email_confirmed_at: confirmed ? "2026-11-26T00:00:00Z" : undefined });
+    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email, email_confirmed_at: "2026-11-26T00:00:00Z" });
+    if (target.pathname === "/rest/v1/administrators") {
+      assert.equal(target.searchParams.get("user_id"), `eq.${A}`);
+      return Response.json(isAdmin ? [{ user_id: A }] : []);
+    }
     assert.equal(target.pathname, "/rest/v1/notices");
     if (init?.method === "GET") return Response.json([item]);
     assert.deepEqual(JSON.parse(String(init?.body)), { title: item.title, body: item.body });
@@ -103,9 +292,9 @@ test("signed-in readers can read notices and only the verified operator can publ
   const input = { title: item.title, body: item.body };
   assert.deepEqual(await (await readNotices(request())).json(), { notices: [item], isAdmin: false, hasMore: false });
   assert.equal((await publishNotice(request(input))).status, 403);
-  email = "ohs999999@gmail.com"; confirmed = false;
+  email = "ohs999999@gmail.com"; isAdmin = false;
   assert.equal((await publishNotice(request(input))).status, 403);
-  confirmed = true;
+  email = "operator@example.com"; isAdmin = true;
   assert.equal((await (await readNotices(request())).json()).isAdmin, true);
   assert.equal((await publishNotice(request({ ...input, title: " " }))).status, 400);
   assert.equal((await publishNotice(request(input))).status, 201);
@@ -119,19 +308,22 @@ test("support reads and edits are scoped to the signed-in owner and only a verif
     process.env[key] = value;
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
-  let email = "reader@example.com", confirmed = true;
+  let email = "reader@example.com", isAdmin = false;
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
     const target = new URL(String(url));
-    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email, email_confirmed_at: confirmed ? "2026-11-26T00:00:00Z" : undefined });
+    if (target.pathname === "/auth/v1/user") return Response.json({ id: A, email, email_confirmed_at: "2026-11-26T00:00:00Z" });
+    if (target.pathname === "/rest/v1/administrators") {
+      assert.equal(target.searchParams.get("user_id"), `eq.${A}`);
+      return Response.json(isAdmin ? [{ user_id: A }] : []);
+    }
     if (target.pathname === "/rest/v1/support_replies") {
-      assert.equal(email, "ohs999999@gmail.com");
-      assert.equal(confirmed, true);
+      assert.equal(isAdmin, true);
       return new Response(null, { status: 201 });
     }
     assert.equal(target.pathname, "/rest/v1/support_inquiries");
-    assert.equal(target.searchParams.get("user_id"), email === "ohs999999@gmail.com" && init?.method === "GET" ? null : `eq.${A}`);
+    assert.equal(target.searchParams.get("user_id"), isAdmin && init?.method === "GET" ? null : `eq.${A}`);
     if (init?.method !== "GET") return Response.json([]);
-    return Response.json([{ id: B, user_id: email === "ohs999999@gmail.com" ? B : A, replies: [] }]);
+    return Response.json([{ id: B, user_id: isAdmin ? B : A, replies: [] }]);
   });
   const request = (input?: object) => new Request("http://localhost/api/support", {
     method: input ? "POST" : "GET", headers: { Authorization: "Bearer verified-fixture", "Content-Type": "application/json" },
@@ -141,9 +333,9 @@ test("support reads and edits are scoped to the signed-in owner and only a verif
   assert.deepEqual(own, { inquiries: [{ id: B, isOwn: true, replies: [] }], isAdmin: false, hasMore: false });
   assert.equal((await writeSupport(request({ action: "delete", id: B }))).status, 404);
   assert.equal((await writeSupport(request({ action: "reply", id: B, body: "답글" }))).status, 403);
-  email = "ohs999999@gmail.com"; confirmed = false;
+  email = "ohs999999@gmail.com"; isAdmin = false;
   assert.equal((await writeSupport(request({ action: "reply", id: B, body: "답글" }))).status, 403);
-  confirmed = true;
+  email = "operator@example.com"; isAdmin = true;
   const all = await (await readSupport(request())).json();
   assert.equal(all.isAdmin, true);
   assert.equal(all.inquiries[0].isOwn, false);

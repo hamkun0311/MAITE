@@ -5,13 +5,11 @@ import { jsonApi } from "@/lib/platform/commerce";
 import { registerPush, cancelLocalReservation, localCheckinStatus } from "@/lib/platform/push";
 import { isNative } from "@/lib/platform/native";
 import { useAccount } from "./AccountProvider";
-import {useScreenLoading} from "./ScreenLoading";
 type Settings={pushEnabled:boolean;quietHours:boolean;available:boolean};
 export default function NotificationSettings(){
  const {user}=useAccount();const [settings,setSettings]=useState<Settings>();const [busy,setBusy]=useState(false),[error,setError]=useState("");
  const [status,setStatus]=useState("");
  const [retry,setRetry]=useState(0),[loading,setLoading]=useState(true);
- useScreenLoading(loading&&!!user);
  const native=isNative();
  useEffect(()=>{if(!user)return;const refresh=()=>setStatus(localCheckinStatus(user.id));refresh();window.addEventListener("maite-checkin-status",refresh);return()=>window.removeEventListener("maite-checkin-status",refresh);},[user?.id]);
  useEffect(()=>{
@@ -31,7 +29,8 @@ export default function NotificationSettings(){
    window.dispatchEvent(new Event("maite-notification-settings"));
   }catch(e){setError(e instanceof Error?e.message:"알림 설정을 저장하지 못했습니다.");}finally{setBusy(false);}
  }
- return <section className="native-settings-list notification-settings"><h2>알림 설정</h2>
+ return <section className="native-settings-list notification-settings" aria-busy={!!user&&loading}><h2>알림 설정</h2>
+  {user&&loading&&<p role="status">알림 설정을 불러오는 중…</p>}
   <div className="notification-setting"><span><Bell size={18}/>{native?"앱 알림":"안부 대화"}</span><button type="button" role="switch" aria-label={native?"앱 알림":"안부 대화"} aria-checked={settings?.pushEnabled??false} disabled={!settings?.available||busy} onClick={()=>void change("pushEnabled")}><i/></button></div>
   <div className="notification-setting"><span><Moon size={18}/>야간 알림 제한</span><button type="button" role="switch" aria-label="야간 알림 제한" aria-checked={settings?.quietHours??true} disabled={!settings||busy} onClick={()=>void change("quietHours")}><i/></button></div>
   <p>야간 제한: 한국시간 22:00~10:00</p>

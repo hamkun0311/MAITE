@@ -40,7 +40,8 @@ async function accountNickname(db: StoreDb, userId: string, savedProfile: unknow
   const { data } = await db.from("profiles").select("display_name").eq("id", userId).maybeSingle();
   return typeof data?.display_name === "string" ? data.display_name.trim() : undefined;
 }
-async function legacyAuthorNickname(db: StoreDb, sellerId: string, novelId: unknown) {
+async function legacyAuthorNickname(db: StoreDb, sellerId: string | null, novelId: unknown) {
+  if (!sellerId) return undefined;
   const id = z.uuid().safeParse(novelId);
   const [seller, source] = await Promise.all([
     db.auth.admin.getUserById(sellerId),
@@ -49,7 +50,7 @@ async function legacyAuthorNickname(db: StoreDb, sellerId: string, novelId: unkn
   const nickname = await accountNickname(db, sellerId, seller.data?.user?.user_metadata?.maite_profile);
   return nickname === source?.data?.character_name ? undefined : nickname;
 }
-async function legacyCharacterDetails(db: StoreDb, listings: {kind:string; seller_id:string; characterAge?:unknown; characterName?:unknown; source_document_id?:string|null; image_job_id?:string|null}[]) {
+async function legacyCharacterDetails(db: StoreDb, listings: {kind:string; characterAge?:unknown; characterName?:unknown; source_document_id?:string|null; image_job_id?:string|null}[]) {
   const legacy = listings.filter(row => row.kind === "character" && (!row.characterName || !row.characterAge));
   const uuids = (values: unknown[]) => [...new Set(values.filter((id): id is string => z.uuid().safeParse(id).success))];
   const ids = uuids(legacy.map(row => row.source_document_id));
@@ -153,6 +154,14 @@ export async function GET(request: Request) {
       })).filter(row => row.active || ownedIds.has(row.id));
       return Response.json({ listings, owned }, { headers: { ...headers, "Cache-Control": "private, no-store" } });
     }
+    if (params.get("owned") === "1") {
+      const { data, error } = await measure("owned_db", () => db.from("store_orders")
+        .select("listing:store_listings!inner(id,kind,title,novel:content->novel)")
+        .eq("buyer_id", user.id).order("created_at", { ascending: false }).limit(1000));
+      if (error) throw new AccountError("구매한 작품을 불러오지 못했습니다.", 503);
+      const listings = data.flatMap(order => order.listing ?? []);
+      return Response.json({ listings, owned: listings.map(listing => listing.id) }, { headers: { ...headers, "Cache-Control": "private, no-store" } });
+    }
     const columns = "id,seller_id,kind,title,description,created_at,active,storage_path,cover_path:content->>coverPath,authorNickname:content->>authorNickname,characterName:content->profile->>name,characterAge:content->profile->age,source_document_id:content->>sourceDocumentId,image_job_id:content->>imageJobId,novel:content->novel,chapter:content->chapter,purchases:store_orders(count)";
     const [orders, active] = await measure("store_db", () => Promise.all([
       db.from("store_orders").select("listing_id").eq("buyer_id", user.id).order("created_at", { ascending: false }).limit(1000),
@@ -240,6 +249,7 @@ export async function POST(request: Request) {
       const update = db.from("store_listings").update({ active: input.active }).eq("seller_id", user.id);
       const result = await (novelId ? update.eq("kind", "chapter").eq("content->novel->>id", novelId)
         : characterFilter ? update.eq("kind", "character").or(characterFilter) : update.eq("id", input.listingId));
+      if (result.error?.message === "sale_moderated") throw new AccountError("관리자가 판매를 중지한 작품입니다.", 409);
       if (result.error) throw new AccountError("판매 상태를 변경하지 못했습니다.", 503);
     } else if (input.action === "unpublish") {
       const { error } = await db.from("store_listings").update({ active: false }).eq("id", input.listingId).eq("seller_id", user.id);
@@ -279,6 +289,7 @@ export async function POST(request: Request) {
       rows = rows.map(row => ({ ...row, content: { ...row.content, gallery, galleryVersion: 2, authorNickname, ...(coverPath ? { coverPath } : {}) } }));
       // One atomic insert: no partially published novel or duplicated chapters on retry.
       const inserted = await db.from("store_listings").insert(rows);
+      if (inserted.error?.message === "sale_moderated") throw new AccountError("관리자가 판매를 중지한 작품입니다.", 409);
       if (inserted.error) throw new AccountError(inserted.error.code === "23505" ? "이미 등록한 작품입니다. 작품 상세에서 판매 상태를 확인해주세요." : "서점에 등록하지 못했습니다.", inserted.error.code === "23505" ? 409 : 503);
       if (input.action === "publishNovel") {
         const renamed = await db.from("documents").update({ title: input.title }).eq("id", input.documentId).eq("user_id", user.id);
@@ -297,6 +308,7 @@ export async function POST(request: Request) {
       }
       const authorNickname = await accountNickname(db, user.id, user.user_metadata?.maite_profile);
       const { error } = await db.from("store_listings").insert({ seller_id: user.id, kind: input.content.kind, title: input.title, description: input.description, content: {...input.content, authorNickname, renderStyle}, storage_path: storage });
+      if (error?.message === "sale_moderated") throw new AccountError("관리자가 판매를 중지한 작품입니다.", 409);
       if (error) throw new AccountError("스토어에 등록하지 못했습니다.", 503);
     }
     return Response.json({ ok: true }, { headers });

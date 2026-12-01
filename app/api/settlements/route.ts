@@ -6,9 +6,9 @@ import { allowedOrigin, corsHeaders, preflight, readTextBounded } from "../../..
 export const OPTIONS = preflight;
 const pageSize = 25;
 type SettlementRow = {
-  id: string; user_id: string; payout_on: string; hearts: number; amount_won: number;
-  bank: string; account_holder: string; created_at: string; cancelled_at: string | null; completed_at: string | null;
-  account_number?: string; consented_at?: string;
+  id: string; user_id: string | null; payout_on: string; hearts: number; amount_won: number;
+  bank: string | null; account_holder: string | null; created_at: string; cancelled_at: string | null; completed_at: string | null;
+  account_number?: string | null; consented_at?: string;
 };
 const updateSchema = z.object({ action: z.enum(["cancel", "complete"]), id: z.uuid() }).strict();
 const monthSchema = z.string().regex(/^[2-9]\d{3}-(0[1-9]|1[0-2])$/u);
@@ -33,7 +33,7 @@ export async function GET(request: Request) {
   try {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
     const { db, user } = await requireAccount(request);
-    const isAdmin = isAccountOperator(user);
+    const isAdmin = await isAccountOperator(db, user.id);
     const params = new URL(request.url).searchParams;
     const page = z.coerce.number().int().min(0).max(100000).parse(params.get("page") ?? 0);
     const month = monthSchema.nullable().parse(params.get("month"));
@@ -62,12 +62,12 @@ export async function POST(request: Request) {
   const headers = { ...corsHeaders(request), "Cache-Control": "private, no-store" };
   try {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
-    const { user } = await requireAccount(request);
+    const { db, user } = await requireAccount(request);
     const body = JSON.parse(await readTextBounded(request, 4000));
     if (body?.action !== undefined) {
       const { action, id } = updateSchema.parse(body);
       if (action === "complete") {
-        if (!isAccountOperator(user)) throw new AccountError("정산을 완료할 권한이 없습니다.", 403);
+        if (!(await isAccountOperator(db, user.id))) throw new AccountError("정산을 완료할 권한이 없습니다.", 403);
         const completedAt = await rpc<string>("complete_heart_settlement", { p_id: id, p_operator: user.id });
         return Response.json({ ok: true, completedAt }, { headers });
       }

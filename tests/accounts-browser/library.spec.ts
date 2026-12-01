@@ -207,7 +207,9 @@ test("screen loading reuses the writing artwork, clears on errors and excludes b
  release();await expect(popup).toHaveCount(0);await expect(page.getByRole("tabpanel",{name:"대화 목록"})).toBeVisible();
  let fail!:()=>void;const settingsHeld=new Promise<void>(resolve=>{fail=resolve;});
  await page.route("**/api/notifications",async route=>{await settingsHeld;return route.fulfill({status:500,json:{error:"알림 설정 조회 실패"}});});
- await page.goto("/ideal/mypage");await expect(popup).toBeVisible();fail();
+ await page.goto("/ideal/mypage");
+ await expect(page.getByText("알림 설정을 불러오는 중…",{exact:true})).toBeVisible();
+ await expect(popup).toHaveCount(0);fail();
  await expect(page.getByText("알림 설정 조회 실패",{exact:true})).toBeVisible();await expect(popup).toHaveCount(0);
  await page.route("**/api/notifications?sync=1",async route=>{await new Promise(resolve=>setTimeout(resolve,500));return route.fulfill({json:{unread:{},pushEnabled:false,quietHours:true,available:true,activities:[],messages:[]}});});
  const sync=page.waitForRequest(request=>request.url().includes("/api/notifications?sync=1"));
@@ -330,7 +332,7 @@ test("notification polling uses one combined request and collapses foreground ev
 
 test("bookshelf replaces newface and remembers a separate last-read chapter",async({page})=>{
  await signIn(page);await accountRoutes(page);
- await page.route("**/api/store",route=>route.fulfill({json:{listings:[],owned:[]}}));
+ await page.route("**/api/store?owned=1",route=>route.fulfill({json:{listings:[],owned:[]}}));
  await page.goto("/ideal/library");
  const footer=page.getByRole("navigation",{name:"하단 메뉴"});await expect(footer.getByRole("link")).toHaveText(["캐릭터","서고","서점","스토어","내 정보"]);
  await page.getByRole("link",{name:/희진의 이야기/}).click();await expect(page.locator(".novel-reader")).toContainText("1번째 회차");
@@ -485,14 +487,14 @@ test("settlement records consent, protects account details and lets the owner ca
       requested = true;
       return route.fulfill({ json: { ok: true } });
     }
-    const item = { ...entry, ...(operator && !cancelled ? { account_number: "0123456789", consented_at: created } : {}), canCancel: !operator && !cancelled, cancelled_at: cancelled ? created : undefined };
+    const item = { ...entry, ...(operator ? { user_id: userId, account_number: cancelled ? null : "0123456789", consented_at: created } : {}), canCancel: !operator && !cancelled, cancelled_at: cancelled ? created : undefined };
     return route.fulfill({ json: { requests: requested ? [item] : [], isAdmin: operator, hasMore: false } });
   });
   await page.goto("/ideal/mypage");
   const balance = page.getByRole("link", { name: "하트 스토어" });
   await expect(balance.locator("span").first()).toHaveText("1,000");
   await expect(balance.locator(".blue-heart")).toHaveText("5");
-  await page.getByRole("link", { name: "정산 요청", exact: true }).click();
+  await page.getByRole("link", { name: "정산요청", exact: true }).click();
   await page.getByLabel("정산 월", { exact: true }).fill("2099-01");
   await page.getByRole("spinbutton").fill("500");
   await page.getByLabel("은행명", { exact: true }).fill(entry.bank);
@@ -616,7 +618,7 @@ async function signIn(page: Page, rewardLandingChecked = true) {
     }
   }, { userId, rewardLandingChecked });
 }
-async function accountRoutes(page: Page, complete = true, deleted: string[] = []) {
+async function accountRoutes(page: Page, complete = true, deleted: string[] = [], isAdmin = false) {
   const saved = structuredClone(snapshot);
   await page.route("**/api/store?saleDocument=**", route => route.fulfill({ json: { sale: null } }));
   if (!complete) { saved.story.storyState!.chapter = 3; saved.story.storyState!.nextChapterGoal = "다음 사건"; const partial = archive.slice(0, 6); saved.story.archive = partial; saved.story.storyState!.previousProse = partial.at(-1)!.content; }
@@ -633,11 +635,155 @@ async function accountRoutes(page: Page, complete = true, deleted: string[] = []
     return route.fulfill({ json: { userId, email: "test@example.com", profile: { display_name: "테스트" }, wallet: { transferable: 1000, bonus: 5, free_chats: 5 }, documents: deleted.length ? [] : [
       { id: characterId, title: "희진", kind: "studio", character_name: "희진", chapter: String(saved.story.storyState!.chapter), novel_id: novelId },
       { id: novelId, title: "희진의 이야기", kind: "chapter", chapter: String(saved.story.storyState!.chapter), next_goal: complete ? "" : "다음 사건", series_ending: complete ? "final" : "continue" },
-    ], jobs: [], billingEnabled: false, adsEnabled: false } });
+    ], jobs: [], billingEnabled: false, adsEnabled: false, isAdmin } });
   });
   await page.route("https://example.test/**", route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="128"/>' }));
   await page.route("**/api/notifications**",route=>route.fulfill({json:{pushEnabled:false,quietHours:true,available:true,activities:[],messages:[]}}));
 }
+
+test("only admins see the entry below settlements and can operate the sales screen", async ({ page, context }) => {
+  const reader = await context.newPage();
+  await signIn(reader); await accountRoutes(reader);
+  await reader.route("**/api/admin", route => route.fulfill({ status: 403, json: { error: "관리자 권한이 필요합니다." } }));
+  await reader.goto("/ideal/mypage");
+  await expect(reader.getByRole("link", { name: "정산요청" })).toBeVisible();
+  await expect(reader.getByRole("link", { name: "관리자 페이지" })).toHaveCount(0);
+  await reader.goto("/ideal/admin");
+  await expect(reader.getByRole("main").getByRole("alert")).toHaveText("관리자 권한이 필요합니다.");
+  await expect(reader.getByRole("navigation", { name: "관리자 메뉴" })).toHaveCount(0);
+  await reader.close();
+
+  await signIn(page); await accountRoutes(page, true, [], true);
+  await page.route("**/api/notices**", route => route.fulfill({ json: { notices: [], isAdmin: true, hasMore: false } }));
+  let stopped = false;
+  await page.route("**/api/admin**", route => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ action: "stopSale", listingId: novelId, kind: "chapter" });
+      stopped = true;
+      return route.fulfill({ json: { count: 2 } });
+    }
+    if (!new URL(route.request().url()).searchParams.has("section")) return route.fulfill({ json: { ok: true } });
+    return route.fulfill({ json: { listings: [{ id: novelId, title: "등록한 소설", chapter: 1,
+      active: !stopped, moderated_at: stopped ? "2026-12-01T00:00:00Z" : null, created_at: "2026-11-30T00:00:00Z" }], hasMore: false } });
+  });
+  await page.goto("/ideal/mypage");
+  await expect(page.locator('a[href="/ideal/settlements"] + a')).toHaveText("관리자 페이지");
+  await page.getByRole("link", { name: "관리자 페이지" }).click();
+  await expect(page.getByRole("heading", { name: "공지 작성" })).toBeVisible();
+  await page.getByRole("button", { name: "소설 판매", exact: true }).click();
+  await page.getByRole("button", { name: "판매 중지", exact: true }).click();
+  await page.getByRole("dialog", { name: "판매를 중지할까요?" }).getByRole("button", { name: "판매 중지" }).click();
+  await expect(page.getByText("관리자 판매 중지", { exact: false })).toBeVisible();
+  expect(stopped).toBe(true);
+});
+
+test("an empty admin account lookup pages through all users and can open a user", async ({ page }) => {
+  await signIn(page); await accountRoutes(page, true, [], true);
+  await page.route("**/api/notices**", route => route.fulfill({ json: { notices: [], isAdmin: true, hasMore: false } }));
+  const summaries = Array.from({ length: 16 }, (_, index) => ({
+    id: `aa000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    email: `user${index + 1}@example.com`, display_name: `사용자 ${index + 1}`,
+  }));
+  const chosen = summaries[15];
+  const pages: number[] = [];
+  await page.route("**/api/admin**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ action: "findAccount", lookup: chosen.id });
+      return route.fulfill({ json: { account: { ...chosen, created_at: "2026-11-28T00:00:00Z", transferable: 0, bonus: 10, free_chats: 5 } } });
+    }
+    if (params.get("section") === "accounts") {
+      const requested = Number(params.get("page"));
+      pages.push(requested);
+      return route.fulfill({ json: { accounts: summaries.slice((requested - 1) * 15, requested * 15), hasMore: requested === 1 } });
+    }
+    if (params.get("section") === "history") {
+      expect(params.get("id")).toBe(chosen.id);
+      return route.fulfill({ json: { entries: [] } });
+    }
+    if (params.get("section")?.startsWith("content")) {
+      expect(params.get("userId")).toBe(chosen.id);
+      const kind = params.get("kind")!;
+      const title = { characters: "저장한 캐릭터", novels: "작성한 소설", images: "만든 삽화" }[kind];
+      const imageUrl = "https://example.test/admin-content.svg";
+      if (params.get("section") === "content") return route.fulfill({ json: {
+        items: [{ id: characterId, title, updated_at: "2026-11-28T00:00:00Z" }], hasMore: false,
+      } });
+      expect(params.get("id")).toBe(characterId);
+      return route.fulfill({ json: kind === "novels"
+        ? { kind, title, chapters: [{ chapter: 1, text: "첫째 회차 원고" }, { chapter: 2, text: "둘째 회차 원고" }] }
+        : { kind, title, imageUrl, ...(kind === "characters" ? { personality: "차분함" } : {}) } });
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/ideal/admin");
+  await page.getByRole("button", { name: "사용자 계정", exact: true }).click();
+  const lookup = page.getByLabel("이메일 또는 계정 ID");
+  const button = page.getByRole("button", { name: "계정 조회", exact: true });
+  const list = page.getByRole("region", { name: "전체 사용자" });
+  await expect(lookup).toHaveValue("");
+  await button.click();
+  await expect(list.getByRole("article")).toHaveCount(15);
+  await expect(list.getByRole("button", { name: "이전", exact: true })).toBeDisabled();
+  await list.getByRole("button", { name: "다음", exact: true }).click();
+  await expect(list.getByText("2페이지")).toBeVisible();
+  await expect(list.getByRole("article")).toHaveCount(1);
+  await expect(list.getByRole("button", { name: "다음", exact: true })).toBeDisabled();
+  await list.getByRole("button", { name: `${chosen.email} 계정 보기` }).click();
+  await expect(page.getByRole("heading", { name: "하트 사용 이력" })).toBeVisible();
+  await page.getByRole("button", { name: "목록으로" }).click();
+  await expect(list.getByText("2페이지")).toBeVisible();
+  await list.getByRole("button", { name: "이전", exact: true }).click();
+  await expect(list.getByRole("article")).toHaveCount(15);
+  expect(pages).toEqual([1, 2, 1]);
+  await lookup.fill(chosen.id);
+  await button.click();
+  await expect(page.getByRole("heading", { name: "하트 사용 이력" })).toBeVisible();
+  await expect(list).toHaveCount(0);
+  const content = page.getByRole("region", { name: "사용자가 만든 콘텐츠" });
+  await content.getByRole("button", { name: "캐릭터", exact: true }).click();
+  await content.getByRole("button", { name: "저장한 캐릭터 보기" }).click();
+  await expect(content.getByText("차분함")).toBeVisible();
+  await content.getByRole("button", { name: "소설", exact: true }).click();
+  await content.getByRole("button", { name: "작성한 소설 보기" }).click();
+  await content.getByLabel("회차 선택").selectOption("1");
+  await expect(content.getByText("둘째 회차 원고")).toBeVisible();
+  await content.getByRole("button", { name: "이미지", exact: true }).click();
+  await content.getByRole("button", { name: "만든 삽화 보기" }).click();
+  await expect(content.getByRole("img", { name: "만든 삽화" })).toBeVisible();
+});
+
+test("native startup restores a saved character without leaving the character list", async ({ page }) => {
+  await signIn(page); await accountRoutes(page);
+  await page.goto("/ideal");
+  await page.evaluate(async ({ userId, snapshot }) => {
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open("maite-mobile-v1", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("studio");
+      open.onerror = reject;
+      open.onsuccess = () => {
+        const write = open.result.transaction("studio", "readwrite");
+        write.objectStore("studio").put({ snapshot, blob: new Blob(["cached"], { type: "image/jpeg" }) }, userId);
+        write.oncomplete = () => { open.result.close(); resolve(); };
+        write.onerror = reject;
+      };
+    });
+  }, { userId, snapshot });
+  await page.addInitScript(() => Object.assign(window, {
+    androidBridge: {},
+    Capacitor: {
+      PluginHeaders: [{ name: "App", methods: [{ name: "addListener" }, { name: "getLaunchUrl", rtype: "promise" }] }],
+      nativeCallback: () => 1,
+      nativePromise: async () => undefined,
+    },
+  }));
+  const restoration = page.waitForResponse(response => response.url().includes(`document=${characterId}`) && response.ok());
+  await page.reload();
+  await restoration;
+  await expect.poll(() => page.evaluate(owner => sessionStorage.getItem(`maite-active-character:${owner}`), userId)).toBe(characterId);
+  await expect(page.getByRole("heading", { name: "나의 캐릭터", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/ideal$/);
+});
 
 test("the store and account screen display red and blue balances separately", async ({ page }) => {
  await signIn(page);await accountRoutes(page);
@@ -854,18 +1000,68 @@ test("bookshop character and novel cards show their main character covers",async
  await page.screenshot({path:".verification/bookshop-main-covers.png"});
 });
 
-test("login warms character thumbnails into the shared cache without downloading the original",async({page})=>{
- await signIn(page);await accountRoutes(page);let thumbnails=0,originals=0;
+test("startup shows the list and lets users navigate while rewards and thumbnails are pending", async ({page}) => {
+ await signIn(page, false);await accountRoutes(page);let thumbnails=0,originals=0;
  await page.route("**/api/account",route=>route.fulfill({json:{userId,email:"test@example.com",profile:{display_name:"테스트"},wallet:{transferable:1000,bonus:5,free_chats:5},documents:[{id:characterId,title:"희진",kind:"studio",character_name:"희진",job_id:jobId}],jobs:[]}}));
  await page.route("**/api/account?previews=1",route=>route.fulfill({json:{images:{[jobId]:"https://example.test/warm-thumb.webp"}}}));
  let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
- await page.route("https://example.test/warm-thumb.webp",async route=>{thumbnails++;await gate;await route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="72" height="128"/>'});});
+ let releaseRewards!:()=>void;const rewardGate=new Promise<void>(resolve=>{releaseRewards=resolve;});
+ const today = koreaDay();
+ await page.route("**/api/rewards?month=*", async route => {
+  await rewardGate;
+  await route.fulfill({json:{today,month:today.slice(0,7)+"-01",claims:[],passes:[]}});
+ });
+ const thumb = await sharp({create:{width:72,height:128,channels:3,background:"#cab4dd"}}).webp().toBuffer();
+ await page.route("https://example.test/warm-thumb.webp",async route=>{thumbnails++;await gate;await route.fulfill({contentType:"image/webp",body:thumb});});
  page.on("request",request=>{if(request.url().includes("original.jpg"))originals++;});
  try{
-  await page.goto("/ideal/characters");await expect(page.getByRole("status")).toContainText("캐릭터 이미지를 준비");
-  await expect.poll(()=>thumbnails).toBe(1);release();await expect(page.getByRole("heading",{name:"나의 캐릭터",exact:true})).toBeVisible();
-  await expect(page.getByAltText("희진",{exact:true})).toBeVisible();expect(thumbnails).toBe(1);expect(originals).toBe(0);
- }finally{release();}
+  const rewards = page.waitForResponse(response => response.url().includes("/api/rewards?month="));
+  await page.goto("/ideal");
+  await expect(page.getByRole("heading",{name:"나의 캐릭터",exact:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:/희진/})).toBeVisible();
+  await expect.poll(()=>thumbnails).toBe(1);
+  await expect(page.getByAltText("희진",{exact:true})).toHaveAttribute("aria-busy","true");
+  const footer = page.getByRole("navigation",{name:"하단 메뉴"});
+  await footer.getByRole("link",{name:"내 정보",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"내 정보",exact:true})).toBeVisible();
+  releaseRewards();
+  await rewards;
+  release();
+  await expect(page).toHaveURL(/\/ideal\/mypage$/);
+  await footer.getByRole("link",{name:"캐릭터",exact:true}).click();
+  await expect(page.getByAltText("희진",{exact:true})).toBeVisible();
+  expect(thumbnails).toBe(1);expect(originals).toBe(0);
+ }finally{release();releaseRewards();}
+});
+
+test("the bookshelf loads purchases only and both catalogs leave the footer usable during reads", async ({page}) => {
+  await signIn(page); await accountRoutes(page);
+  let releaseShelf!:()=>void, releaseStore!:()=>void;
+  const shelfGate = new Promise<void>(resolve=>{releaseShelf=resolve;});
+  const storeGate = new Promise<void>(resolve=>{releaseStore=resolve;});
+  let storeReads=0;
+  await page.route("**/api/store?owned=1", async route => {
+    await shelfGate;
+    await route.fulfill({json:{listings:[{id:characterId,kind:"character",title:"구매한 캐릭터"}],owned:[characterId]}});
+  });
+  await page.route("**/api/store", async route => {
+    storeReads++;
+    await storeGate;
+    await route.fulfill({json:{listings:[],owned:[]}});
+  });
+  try {
+    await page.goto("/ideal/library");
+    const footer=page.getByRole("navigation",{name:"하단 메뉴"});
+    await expect(page.getByRole("link",{name:/희진의 이야기/})).toBeVisible();
+    await expect(page.getByText("구매한 작품을 불러오는 중…")).toBeVisible();
+    expect(storeReads).toBe(0);
+    await footer.getByRole("link",{name:"서점",exact:true}).click();
+    await expect(page.getByText("판매 목록을 불러오는 중…")).toBeVisible();
+    await footer.getByRole("link",{name:"서고",exact:true}).click();
+    releaseShelf();
+    await expect(page.getByRole("link",{name:/구매한 캐릭터.*갤러리/})).toBeVisible();
+    expect(storeReads).toBe(1);
+  } finally { releaseShelf(); releaseStore(); }
 });
 
 test("each character retains their saved register through switching and a full page reload",async({page})=>{

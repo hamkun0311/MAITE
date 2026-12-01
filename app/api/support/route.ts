@@ -21,11 +21,11 @@ function failure(error: unknown, headers: Record<string, string>) {
 }
 
 export async function GET(request: Request) {
-  const headers = corsHeaders(request);
+  const headers = { ...corsHeaders(request), "Cache-Control": "private, no-store" };
   try {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
     const { db, user } = await requireAccount(request);
-    const isAdmin = isAccountOperator(user);
+    const isAdmin = await isAccountOperator(db, user.id);
     const page = z.coerce.number().int().min(0).max(100000).parse(new URL(request.url).searchParams.get("page") ?? 0);
     let query = db.from("support_inquiries").select("id,user_id,author_name,title,body,created_at,replies:support_replies(id,body,created_at)");
     if (!isAdmin) query = query.eq("user_id", user.id);
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const headers = corsHeaders(request);
+  const headers = { ...corsHeaders(request), "Cache-Control": "private, no-store" };
   try {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
     const { db, user } = await requireAccount(request);
@@ -49,7 +49,7 @@ export async function POST(request: Request) {
       const { error } = await db.from("support_inquiries").insert({ user_id: user.id, author_name: authorName || "사용자", title: input.title, body: input.body });
       if (error) throw new AccountError("문의를 등록하지 못했습니다.", 503);
     } else if (input.action === "reply") {
-      if (!isAccountOperator(user)) throw new AccountError("답글을 작성할 권한이 없습니다.", 403);
+      if (!(await isAccountOperator(db, user.id))) throw new AccountError("답글을 작성할 권한이 없습니다.", 403);
       const { error } = await db.from("support_replies").insert({ inquiry_id: input.id, body: input.body });
       if (error?.code === "23503") throw new AccountError("문의를 찾을 수 없습니다.", 404);
       if (error) throw new AccountError("답글을 등록하지 못했습니다.", 503);

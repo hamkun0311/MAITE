@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     const { data, error } = await db.from("notices").select("id,title,body,created_at")
       .order("created_at", { ascending: false }).order("id", { ascending: false }).range(page * pageSize, (page + 1) * pageSize);
     if (error) throw new AccountError("공지사항을 불러오지 못했습니다.", 503);
-    return Response.json({ notices: data.slice(0, pageSize), isAdmin: isAccountOperator(user), hasMore: data.length > pageSize }, { headers });
+    return Response.json({ notices: data.slice(0, pageSize), isAdmin: await isAccountOperator(db, user.id), hasMore: data.length > pageSize }, { headers });
   } catch (error) { return failure(error, headers); }
 }
 
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
   try {
     if (!allowedOrigin(request)) throw new AccountError("허용되지 않은 요청입니다.", 403);
     const { db, user } = await requireAccount(request);
-    if (!isAccountOperator(user)) throw new AccountError("공지사항을 작성할 권한이 없습니다.", 403);
+    if (!(await isAccountOperator(db, user.id))) throw new AccountError("공지사항을 작성할 권한이 없습니다.", 403);
     const input = notice.parse(JSON.parse(await readTextBounded(request, 36000)));
     const { error } = await db.from("notices").insert(input);
     if (error) throw new AccountError("공지사항을 등록하지 못했습니다.", 503);

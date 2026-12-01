@@ -3,8 +3,19 @@ export class AccountError extends Error {
   readonly status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }
 }
-export function isAccountOperator(user: { email?: string; email_confirmed_at?: string }) {
+export function blocksAdPlayback(user: { email?: string; email_confirmed_at?: string }) {
   return Boolean(user.email_confirmed_at) && user.email?.trim().toLowerCase() === "ohs999999@gmail.com";
+}
+export async function isAccountOperator(db: ReturnType<typeof serviceDb>, userId: string) {
+  const { data, error } = await db.from("administrators").select("user_id").eq("user_id", userId).maybeSingle();
+  if (error) {
+    if (!["42P01", "PGRST205"].includes(error.code)) throw new AccountError("관리자 권한을 확인하지 못했습니다.", 503);
+    return false;
+  }
+  return data !== null;
+}
+export async function requireOperator(db: ReturnType<typeof serviceDb>, userId: string) {
+  if (!await isAccountOperator(db, userId)) throw new AccountError("관리자 권한이 필요합니다.", 403);
 }
 export function serviceDb() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

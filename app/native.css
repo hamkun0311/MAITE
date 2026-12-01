@@ -265,6 +265,19 @@ body:has(.character-app), body:has(.native-standalone), body:has(.login-screen) 
 .settlement-form .settlement-consent input { flex:none; width:16px; height:16px; padding:0; margin:2px 0 0; }
 .settlement-details dt { font-weight:700; }
 .settlement-details dd { margin:0 0 8px; overflow-wrap:anywhere; }
+.admin-nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); gap:8px; margin-block:0 16px; }
+.admin-nav button { min-height:42px; border:1px solid currentColor; border-radius:10px; padding:6px; }
+.admin-nav button[aria-pressed="true"] { background:#272243; color:#fff; border-color:#272243; }
+.admin-listing { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-block:12px; border-top:1px solid #e6e2ef; }
+.admin-listing h3 { overflow-wrap:anywhere; }
+.admin-listing button { flex-shrink:0; }
+.admin-account-row > div { min-width:0; overflow-wrap:anywhere; }
+.admin-content-summary { display:flex; align-items:center; gap:10px; }
+.admin-content-thumb { flex:none; width:54px; height:70px; object-fit:cover; border-radius:8px; }
+.admin-content-original { display:block; max-width:100%; max-height:70dvh; object-fit:contain; margin-inline:auto; }
+.admin-content-text { white-space:pre-wrap; overflow-wrap:anywhere; }
+.support-form select { width:100%; border:1px solid #ded9eb; border-radius:9px; background:#fff; padding:10px; }
+.admin-danger { color:#a32348; }
 .notice-item summary { cursor:pointer; overflow-wrap:anywhere; }
 .notice-item time { display:block; margin:6px 0 0 14px; color:#78668a; font-size:12px; }
 .notice-item p { white-space:pre-wrap; overflow-wrap:anywhere; color:#514164; }

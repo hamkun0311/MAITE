@@ -16,6 +16,14 @@ const emptyDraft = { title: "", body: "" };
 const loadInquiries = (page = 0): Promise<List> => jsonApi(`/api/support?page=${page}`);
 
 export default function SupportScreen() {
+  return <main className="account-page native-page support-page">
+    <Link className="native-back" href="/ideal/mypage"><ChevronLeft size={18}/>내 정보</Link>
+    <div className="native-page-title"><div><h1>문의하기</h1></div><MessageCircle size={25}/></div>
+    <InquiryBoard/>
+  </main>;
+}
+
+export function InquiryBoard({ moderation = false }: { moderation?: boolean }) {
   const { user } = useAccount();
   const confirm = useActionConfirm();
   const [list, setList] = useState<List>();
@@ -75,14 +83,12 @@ export default function SupportScreen() {
     });
   }
 
-  return <main className="account-page native-page support-page">
-    <Link className="native-back" href="/ideal/mypage"><ChevronLeft size={18}/>내 정보</Link>
-    <div className="native-page-title"><div><h1>문의하기</h1></div><MessageCircle size={25}/></div>
+  return <>
     {!user && <p>로그인 후 문의할 수 있어요.</p>}
     {error && <p role="alert">{error}</p>}
     {user && error && !list && <button type="button" disabled={busy} onClick={() => void run(async () => { setList(await loadInquiries()); setPage(0); })}>다시 불러오기</button>}
     {user && list && <>
-      <form id="support-form" className="account-panel support-form" onSubmit={submit}>
+      {!moderation && <form id="support-form" className="account-panel support-form" onSubmit={submit}>
         <h2>{editing ? "문의 수정" : "새 문의"}</h2>
         <label>제목<input value={draft.title} maxLength={100} required disabled={busy} onChange={event => setDraft({ ...draft, title: event.target.value })}/></label>
         <label>문의 내용<textarea value={draft.body} maxLength={3000} required disabled={busy} onChange={event => setDraft({ ...draft, body: event.target.value })}/></label>
@@ -90,7 +96,7 @@ export default function SupportScreen() {
           {editing && <button type="button" disabled={busy} onClick={() => { setEditing(undefined); setDraft(emptyDraft); }}>취소</button>}
           <button className="native-primary" disabled={busy || !draft.title.trim() || !draft.body.trim()}>{editing ? "수정 저장" : "문의 등록"}</button>
         </div>
-      </form>
+      </form>}
       <section aria-label={list.isAdmin ? "전체 문의 내역" : "내 문의 내역"} className="support-list">
         <h2>{list.isAdmin ? "전체 문의 내역" : "내 문의 내역"}</h2>
         {!list.inquiries.length && <p>등록된 문의가 없어요.</p>}
@@ -103,7 +109,7 @@ export default function SupportScreen() {
             <p className="support-body">{item.body}</p>
           </div>)}
           <div className="support-actions">
-            {inquiry.isOwn && <>
+            {!moderation && inquiry.isOwn && <>
               <button type="button" disabled={busy} onClick={() => {
                 setEditing(inquiry.id); setDraft({ title: inquiry.title, body: inquiry.body });
                 document.getElementById("support-form")?.scrollIntoView({ block: "start" });
@@ -123,5 +129,5 @@ export default function SupportScreen() {
         {list.hasMore && <button type="button" disabled={busy} onClick={more}>문의 더 보기</button>}
       </section>
     </>}
-  </main>;
+  </>;
 }

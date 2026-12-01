@@ -18,7 +18,6 @@ import { imageBlobs } from "@/lib/platform/image-cache";
 import { imageViews } from "@/lib/platform/image-views";
 import { persistentImages } from "@/lib/platform/persistent-images";
 import { clearCharacterPreviews, invalidateCharacterPreviews } from "@/lib/platform/character-previews";
-import { preloadCharacterPreviews } from "@/lib/platform/preload-images";
 
 type User = { id: string; email?: string };
 type AccountContext = { user?: User; account?: AccountData; refresh: (fresh?: boolean) => Promise<void>; logout: () => Promise<void>; editProfile: () => void };
@@ -49,55 +48,50 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(!enabled); const [user, setUser] = useState<User>();
   const [account, setAccount] = useState<AccountData>(); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [imagePreparation,setImagePreparation]=useState<{owner:string;ready:boolean;loaded:number;total:number}>();
   const active = useRef<string | undefined>(undefined); const pending = useRef<Promise<void> | undefined>(undefined);
   const walletRead = useRef(0); const appliedWalletRead = useRef(0);
   const lastWalletPath = useRef<{ owner: string; path: string } | undefined>(undefined);
   const checkedDay = useRef(""); const dailyPending = useRef(false);
   const nativeLogin = useRef(false);
-  const [loginLanding, setLoginLanding] = useState<{ owner: string; fallback: string; destination?: string; checkedOn?: string }>();
+  const [loginLanding, setLoginLanding] = useState<{ owner: string; fallback: string }>();
   const hasAccount=!!account,profileReady=account?.profile?.onboarded!==false;
-  const checkingLanding = !!loginLanding && loginLanding.owner === user?.id && profileReady && !error;
-  const preparingImages=!!(enabled&&user&&account&&profileReady&&pathname!=="/ideal/rewards"&&account.documents.some(doc=>(doc.kind==="studio"||doc.kind==="character")&&doc.job_id)&&(imagePreparation?.owner!==user.id||!imagePreparation.ready));
-  useScreenLoading(enabled&&(!ready||(busy&&!user)||(!!user&&((!account&&!error)||preparingImages||checkingLanding))));
+  useScreenLoading(enabled && (!ready || (busy && !user) || (!!user && !account && !error)));
+
+  const finishLanding = useEffectEvent((owner: string, startPath: string, destination?: string, checkedOn?: string) => {
+    if (active.current !== owner) return;
+    setLoginLanding(undefined);
+    if (window.location.pathname !== startPath || !destination) return;
+    if (checkedOn) rememberRewardLanding(owner, checkedOn);
+    if (pathname !== destination) router.replace(destination);
+  });
 
   useEffect(() => {
-    if (!loginLanding?.destination || loginLanding.owner !== user?.id || !hasAccount || !profileReady) return;
-    if (pathname === loginLanding.destination) {
-      if (loginLanding.checkedOn) rememberRewardLanding(loginLanding.owner, loginLanding.checkedOn);
-      setLoginLanding(undefined);
-    } else router.replace(loginLanding.destination);
-  }, [loginLanding, user?.id, hasAccount, profileReady, pathname, router]);
-
-  useEffect(() => {
-    if (!loginLanding || loginLanding.destination || loginLanding.owner !== user?.id || !hasAccount || !profileReady) return;
+    if (!loginLanding || loginLanding.owner !== user?.id || !hasAccount || !profileReady) return;
+    const startPath = window.location.pathname;
     let active = true;
-    const land = (destination: string, checkedOn?: string) => {
+    const land = (destination?: string, checkedOn?: string) => {
       if (!active) return;
       active = false;
       clearTimeout(timeout);
-      setLoginLanding({ ...loginLanding, destination, checkedOn });
+      finishLanding(loginLanding.owner, startPath, destination, checkedOn);
     };
     const timeout = setTimeout(() => land(loginLanding.fallback), 3500);
+    const stay = () => land();
+    window.addEventListener("pointerdown", stay, true);
+    window.addEventListener("keydown", stay, true);
     const month = koreaDay().slice(0, 7) + "-01";
     void jsonApi(rewardsCalendarPath(month)).then((calendar: RewardCalendar) => {
       const currentMonth = calendar.today.slice(0, 7) + "-01";
-      return currentMonth === calendar.month ? calendar : jsonApi(rewardsCalendarPath(currentMonth)) as Promise<RewardCalendar>;
+      return !active || currentMonth === calendar.month ? calendar : jsonApi(rewardsCalendarPath(currentMonth)) as Promise<RewardCalendar>;
     }).then(calendar => land(hasUnclaimedRewardsToday(calendar) ? "/ideal/rewards" : loginLanding.fallback, calendar.today))
       .catch(() => land(loginLanding.fallback));
-    return () => { active = false; clearTimeout(timeout); };
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+      window.removeEventListener("pointerdown", stay, true);
+      window.removeEventListener("keydown", stay, true);
+    };
   }, [loginLanding, user?.id, hasAccount, profileReady]);
-  useEffect(()=>{
-    if(!enabled||!user||!hasAccount||!profileReady)return;
-    const owner=user.id;let alive=true;
-    const ids=(account?.documents??[]).filter(doc=>doc.kind==="studio"||doc.kind==="character").flatMap(doc=>doc.job_id?[doc.job_id]:[]);
-    setImagePreparation({owner,ready:!ids.length,loaded:0,total:Math.min(new Set(ids).size,60)});
-    const reveal=()=>{if(alive)setImagePreparation(current=>current?.owner===owner?{...current,ready:true}:current);};
-    // Slow/offline storage must never prevent access to text or account settings.
-    const timeout=setTimeout(reveal,1200);
-    void preloadCharacterPreviews(owner,ids,()=>alive,(loaded,total)=>{if(alive)setImagePreparation(current=>current?.owner===owner?{...current,loaded,total}:current);}).catch(()=>undefined).finally(()=>{clearTimeout(timeout);reveal();});
-    return()=>{alive=false;clearTimeout(timeout);};
-  },[enabled,user?.id,hasAccount,profileReady]);
   async function refresh(fresh = false) {
     const id = active.current;
     if (!id) return;
@@ -228,6 +222,5 @@ export default function AccountProvider({ children }: { children: ReactNode }) {
   }
   if (enabled && user && !account) return <main className="native-standalone account-preparing"><span className="native-wordmark">maite<span>.</span></span>{error && <p role="alert">{error}</p>}{error && <button onClick={() => { setError(""); void refresh().catch(() => setError("계정 연결을 확인해주세요.")); }}>다시 시도</button>}</main>;
   if (enabled && user && account?.profile?.onboarded === false) return <ProfileSetup initial={{ nickname: account.profile.display_name }} onSave={saveProfile}/>;
-  if(checkingLanding||preparingImages)return <main className="native-standalone account-preparing" aria-busy="true"/>;
   return <Context.Provider value={{ user, account, refresh, logout, editProfile: () => setEditing(true) }}><Fragment key={user?.id ?? "demo"}>{children}</Fragment>{editing && <ProfileEditModal avatarUrl={account?.avatarUrl} initial={{ nickname: account?.profile?.display_name, gender: account?.profile?.gender as UserProfile["gender"] }} onSave={saveProfile} onCancel={() => setEditing(false)}/>}</Context.Provider>;
 }

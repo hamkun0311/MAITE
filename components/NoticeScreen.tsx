@@ -21,7 +21,7 @@ export default function NoticeScreen() {
   </main>;
 }
 
-function NoticeBoard() {
+export function NoticeBoard() {
   const [list, setList] = useState<NoticeList>();
   const [page, setPage] = useState(0);
   const [revision, setRevision] = useState(0);
