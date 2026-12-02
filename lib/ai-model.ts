@@ -15,6 +15,11 @@ export function chatReasoningOptions(model = textModel()) {
   return configuredReasoning("OPENAI_CHAT_REASONING_EFFORT",model,reasoningOptions(model));
 }
 
+export function chatMaxOutputTokens() {
+  const configured = Number(process.env.OPENAI_CHAT_MAX_OUTPUT_TOKENS);
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : 2000;
+}
+
 // Legacy novel setting remains the fallback for existing deployments.
 export function novelReasoningOptions(model = textModel()) {
   return configuredReasoning("OPENAI_NOVEL_REASONING_EFFORT",model,reasoningOptions(model));

@@ -47,6 +47,7 @@ import {timelineForChat} from "../lib/chat/timeline.ts";
 import {restoreSessions,snapshotSchema} from "../lib/platform/snapshot.ts";
 import {completeCharacterReply,completedDialogueText} from "../lib/chat/completion.ts";
 import {chatCharacterInstructions,chatMeaningInstructions,chatRoleplayInstructions} from "../lib/chat/prompt.ts";
+import {humanizerChat} from "../lib/writing/humanizer.ts";
 
 const encoder = new TextEncoder();
 const wire = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
@@ -941,29 +942,31 @@ test("chat API reuses cached traits with a compact policy and preserves the comp
 });
 
 test("chat receives one bounded meaning check with full history and streams negation, rejection and teasing unchanged in one call",async t=>{
- const keys=["OPENAI_API_KEY","ACCOUNT_FEATURES_ENABLED","NEXT_PUBLIC_ACCOUNT_FEATURES_ENABLED"],before=keys.map(key=>process.env[key]);
+ const keys=["OPENAI_API_KEY","ACCOUNT_FEATURES_ENABLED","NEXT_PUBLIC_ACCOUNT_FEATURES_ENABLED","OPENAI_CHAT_MAX_OUTPUT_TOKENS"],before=keys.map(key=>process.env[key]);
  Object.assign(process.env,{OPENAI_API_KEY:"fixture",ACCOUNT_FEATURES_ENABLED:"false",NEXT_PUBLIC_ACCOUNT_FEATURES_ENABLED:"false"});
  t.after(()=>keys.forEach((key,i)=>{if(before[i]===undefined)delete process.env[key];else process.env[key]=before[i];}));
  const clock=Date.now();t.mock.method(Date,"now",()=>clock+1800000);
  const cases=[
-  {previous:"기다렸어. 보고 싶었어.",user:"너 내가 보고싶었냥",reply:"당연하지. 햄군 안 오면 좀 심심하더라 😏"},
-  {previous:"오늘은 혼자 조용히 쉬고 싶어.",user:"지금 만나도 돼?",reply:"오늘은 혼자 쉬고 싶어. 내일 얘기하자."},
-  {previous:"장난 좀 치고 싶네.",user:"내가 와서 좋아?",reply:"귀찮게 하긴 하지. 장난이야, 와 줘서 좋아 😏"},
+  {previous:"기다렸어. 보고 싶었어.",user:"너 내가 보고싶었냥",reply:"당연하지. 햄군 안 오면 좀 심심하더라 😏",budget:undefined,expectedBudget:2000},
+  {previous:"오늘은 혼자 조용히 쉬고 싶어.",user:"지금 만나도 돼?",reply:"오늘은 혼자 쉬고 싶어. 내일 얘기하자.",budget:"10000",expectedBudget:10000},
+  {previous:"장난 좀 치고 싶네.",user:"내가 와서 좋아?",reply:"귀찮게 하긴 하지. 장난이야, 와 줘서 좋아 😏",budget:"-1",expectedBudget:2000},
  ];
  const character=characterContextSchema.parse({name:"라키아",age:25,personality:"장난스럽지만 자기 의사가 분명함",concept:"기존 관계에 맞춰 솔직하게 대화한다",mode:"chat",imageDescription:"붉은 머리",userName:"햄군"});
  let calls=0,current=cases[0];
  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:RequestInit)=>{
   calls++;const body=JSON.parse(String(init?.body));
   assert.equal(body.instructions.split(chatMeaningInstructions).length-1,1);
+  assert.equal(body.instructions.split(humanizerChat).length-1,1);
   assert.match(body.instructions,/scope of negation\/comparison/);assert.match(body.instructions,/genuine rejection, mixed feelings and deliberate teasing/);
   assert.deepEqual(body.input,[{role:"assistant",content:current.previous},{role:"user",content:current.user}]);
-  assert.equal(body.max_output_tokens,2000);assert.equal(body.stream,true);
+  assert.equal(body.max_output_tokens,current.expectedBudget);assert.equal(body.stream,true);
   assert.equal(body.text.format.schema.properties.sceneAudit,undefined);
   const value={speechStyle:"casual",continuity:{intent:"other",actorId:"character",targetId:"user",premise:"consistent",factIds:[]},utterances:[current.reply],clothingMentioned:false,locationChanged:false,memory:emptyPatch()};
   return new Response(new ReadableStream({start(controller){controller.enqueue(wire({type:"response.output_text.delta",delta:JSON.stringify(value)}));controller.enqueue(wire({type:"response.completed"}));controller.close();}}));
  });
  for(const value of cases){
   current=value;const beforeCalls=calls;
+  if(value.budget===undefined)delete process.env.OPENAI_CHAT_MAX_OUTPUT_TOKENS;else process.env.OPENAI_CHAT_MAX_OUTPUT_TOKENS=value.budget;
   const response=await POST(new Request("http://localhost/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({character,speechStyle:"casual",messages:[{role:"assistant",content:value.previous},{role:"user",content:value.user}]})}));
   assert.equal(response.status,200);
   const events=(await response.text()).split("\n").filter(line=>line.startsWith("data: ")).map(line=>JSON.parse(line.slice(6)));

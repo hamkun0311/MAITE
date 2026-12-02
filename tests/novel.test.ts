@@ -21,6 +21,7 @@ import { parseStyleEditResponse } from "../lib/novel/style-edit.ts";
 import { streamedDraftParagraphs } from "../lib/novel/draft-stream.ts";
 import { novelNameCleanup } from "../lib/novel/naming.ts";
 import { renderMarkedReaderMentions } from "../lib/novel/reader-name.ts";
+import { humanizerNovel } from "../lib/writing/humanizer.ts";
 import { novelRetryDelay, NovelUpstreamError } from "../lib/novel/upstream-error.ts";
 import {openAIImageEndpoint, openAIImageKey, openAIResponsesEndpoint, openAITextKey} from "../lib/openai-endpoint.ts";
 import { textModel } from "../lib/ai-model.ts";
@@ -339,6 +340,7 @@ test("series and chapter planning use direct Mini while writing, style editing a
   const planning = stage === "chapter_plan" || stage === "series_plan";
   calls.push(stage);
   const input = JSON.parse(body.input);
+  assert.equal(body.instructions.split(humanizerNovel).length - 1, stage === "write" || stage === "style_edit" ? 1 : 0);
   if (planning || stage === "write") {
    assert.equal(input.character.funElement, "서로 놀리면서도 결정적일 때 편들어 주기");
    assert.match(body.instructions, /recurring tone or interaction dynamic/);

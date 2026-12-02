@@ -1,7 +1,7 @@
 import {createNovelReviewLogger} from "../../../lib/novel/review-log.ts";
 import { changedCharacterLocation } from "../../../lib/chat/presentation.ts";
 import { timelineSchema, advanceTimeline, timelineChatMemory,timelineForChat } from "../../../lib/chat/timeline.ts";
-import { chatReasoningOptions, textModel } from "../../../lib/ai-model.ts";
+import { chatMaxOutputTokens, chatReasoningOptions, textModel } from "../../../lib/ai-model.ts";
 import { withGeneration, preflight } from "../../../lib/server/generation.ts";
 import { allowedOrigin } from "../../../lib/server/http.ts";
 import { z } from "zod";
@@ -211,7 +211,7 @@ async function handle(request: Request, draftStore?: StoryDraftStore) {
       signal,
       body: JSON.stringify({
         model: textModel(), stream: true, store: false,
-        ...chatReasoningOptions(), max_output_tokens: 2000,
+        ...chatReasoningOptions(), max_output_tokens: chatMaxOutputTokens(),
         instructions,
         input: messages,
         ...(character?.mode === "chat" ? { text: { format: { type: "json_schema", name: "character_dialogue", strict: true, schema: formatSchema } } } : {}),
